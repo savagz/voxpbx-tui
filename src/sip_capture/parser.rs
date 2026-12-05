@@ -1,7 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Local;
+use jiff::Timestamp;
 use etherparse::{NetHeaders, PacketHeaders, TransportHeader};
 use rsip::{Header, SipMessage};
 use rsip::prelude::*;
@@ -23,6 +23,8 @@ pub fn parse_frame(data: &[u8], link: LinkType, sip_ports: &[u16]) -> Option<Sip
     let (src_ip, dst_ip) = match headers.net.as_ref()? {
         NetHeaders::Ipv4(ip, _) => (IpAddr::from(ip.source), IpAddr::from(ip.destination)),
         NetHeaders::Ipv6(ip, _) => (IpAddr::from(ip.source), IpAddr::from(ip.destination)),
+        // ARP no lleva IP ni puertos: nunca puede ser SIP.
+        NetHeaders::Arp(_) => return None,
     };
 
     let (transport, src_port, dst_port) = match headers.transport.as_ref()? {
@@ -133,7 +135,7 @@ fn parse_sip_payload(
 
     Some(SipPacketRecord {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        ts: Local::now(),
+        ts: Timestamp::now(),
         src,
         dst,
         transport,

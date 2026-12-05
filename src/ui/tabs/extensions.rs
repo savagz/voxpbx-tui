@@ -6,19 +6,21 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::i18n::{self, Key};
 use crate::theme::{Status, glyph};
 use crate::ui::widgets::panel;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
+    let lang = app.lang();
     let accent = theme.tab_accent(2);
 
     let peers = app.sip_candidate_peers();
     let registered = peers.iter().filter(|p| p.is_registered()).count();
 
-    let block = panel::block(theme, "extensiones", accent, false).title_bottom(panel::readout(
+    let block = panel::block(theme, i18n::t(lang, Key::ExtTitle), accent, false).title_bottom(panel::readout(
         theme,
-        &format!("{}/{} registradas", registered, peers.len()),
+        &i18n::tf(lang, Key::ExtRegisteredTemplate, &[&registered, &peers.len()]),
         if registered == peers.len() {
             theme.ok
         } else {
@@ -27,7 +29,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ));
 
     let header =
-        Row::new(["", "EXTENSIÓN", "TECH", "IP", "ESTADO"]).style(theme.table_header_style());
+        Row::new(["", i18n::t(lang, Key::ColExtension), "TECH", "IP", i18n::t(lang, Key::ColStatus)])
+            .style(theme.table_header_style());
 
     let rows = peers.iter().map(|p| {
         let status = if p.is_registered() {

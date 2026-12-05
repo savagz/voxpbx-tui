@@ -1,6 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
 
-use chrono::{DateTime, Local};
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
@@ -35,7 +35,7 @@ impl SipSummary {
 #[derive(Debug, Clone)]
 pub struct SipPacketRecord {
     pub id: u64,
-    pub ts: DateTime<Local>,
+    pub ts: Timestamp,
     pub src: SocketAddr,
     pub dst: SocketAddr,
     pub transport: Transport,

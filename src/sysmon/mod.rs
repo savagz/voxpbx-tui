@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use sysinfo::{Disks, System};
 use tokio::sync::mpsc;
+use tracing::warn;
 
 use crate::event::AppEvent;
 use snapshot::HostSnapshot;
@@ -15,8 +16,15 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// sin red extra). Refresca `System`/`Disks` in-place, nunca los recrea.
 pub fn spawn(app_tx: mpsc::Sender<AppEvent>) {
     tokio::spawn(async move {
-        let mut sys = System::new_all();
-        let mut disks = Disks::new_with_refreshed_list();
+        // Desde sysinfo 0.40 abrir las fuentes del sistema puede fallar: sin
+        // ellas no hay métricas, pero el resto del tablero sigue andando.
+        let (mut sys, mut disks) = match (System::new_all(), Disks::new_with_refreshed_list()) {
+            (Ok(sys), Ok(disks)) => (sys, disks),
+            (Err(e), _) | (_, Err(e)) => {
+                warn!("sysinfo no disponible, sin métricas del host: {e}");
+                return;
+            }
+        };
         let mut interval = tokio::time::interval(POLL_INTERVAL);
 
         loop {
@@ -42,7 +50,7 @@ pub fn spawn(app_tx: mpsc::Sender<AppEvent>) {
                 disk_pct,
                 disk_used_gb: bytes_to_gb(disk_used),
                 disk_total_gb: bytes_to_gb(disk_total),
-                uptime_secs: System::uptime(),
+                uptime_secs: System::uptime().unwrap_or(0),
             };
 
             if app_tx.send(AppEvent::SysSnapshot(snapshot)).await.is_err() {
@@ -54,10 +62,9 @@ pub fn spawn(app_tx: mpsc::Sender<AppEvent>) {
 
 fn root_disk_usage(disks: &Disks) -> (u64, u64) {
     disks
-        .list()
         .iter()
         .find(|d| d.mount_point() == Path::new("/"))
-        .or_else(|| disks.list().first())
+        .or_else(|| disks.first())
         .map(|d| {
             let total = d.total_space();
             let available = d.available_space();

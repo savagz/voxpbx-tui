@@ -2,6 +2,8 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::i18n::{self, Key, Lang};
+
 /// Variable de entorno que, si está presente, gana sobre el secret guardado en
 /// disco. Pensada para despliegues donde el secret lo inyecta systemd/vault y no
 /// se quiere ningún credencial en el filesystem.
@@ -31,6 +33,10 @@ pub struct UiConfig {
     pub refresh_channels_secs: u64,
     pub refresh_peers_secs: u64,
     pub refresh_queues_secs: u64,
+    /// Idioma de la interfaz. Cambiarlo desde el panel de configuración se
+    /// aplica al instante, sin reiniciar el proceso.
+    #[serde(default)]
+    pub language: Lang,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -74,6 +80,7 @@ impl Default for UiConfig {
             refresh_channels_secs: 2,
             refresh_peers_secs: 5,
             refresh_queues_secs: 3,
+            language: Lang::default(),
         }
     }
 }
@@ -81,32 +88,35 @@ impl Default for UiConfig {
 impl Config {
     /// `Ok(None)` significa "primer arranque": no hay config en ningún lado y hay
     /// que correr el asistente en vez de fallar.
+    ///
+    /// Los errores de lectura salen en el idioma por defecto: si la config no se
+    /// puede leer, todavía no se sabe qué idioma eligió el usuario.
     pub fn load() -> Result<Option<Self>> {
+        let lang = Lang::default();
         let Some(path) = Self::existing_path() else {
             return Ok(None);
         };
         let raw = std::fs::read_to_string(&path)
-            .wrap_err_with(|| format!("no se pudo leer la config en {}", path.display()))?;
+            .wrap_err_with(|| i18n::tf(lang, Key::ConfigErrReadTemplate, &[&path.display()]))?;
         let config: Config = toml::from_str(&raw)
-            .wrap_err_with(|| format!("config inválida en {}", path.display()))?;
+            .wrap_err_with(|| i18n::tf(lang, Key::ConfigErrInvalidTemplate, &[&path.display()]))?;
         Ok(Some(config))
     }
 
     pub fn save(&self) -> Result<PathBuf> {
-        let path = Self::write_path()?;
+        let lang = self.ui.language;
+        let path = Self::write_path(lang)?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .wrap_err_with(|| format!("no se pudo crear {}", parent.display()))?;
+            std::fs::create_dir_all(parent).wrap_err_with(|| {
+                i18n::tf(lang, Key::ConfigErrCreateDirTemplate, &[&parent.display()])
+            })?;
         }
 
-        let body = toml::to_string_pretty(self).wrap_err("no se pudo serializar la config")?;
-        let contents = format!(
-            "# Generado por voxpbx-tui. Contiene el secret de AMI: permisos 0600.\n\
-             # Para no guardar el secret en disco, dejalo vacío y exportá {SECRET_ENV}.\n\n{body}"
-        );
-        std::fs::write(&path, contents)
-            .wrap_err_with(|| format!("no se pudo escribir {}", path.display()))?;
-        restrict_permissions(&path)?;
+        let body = toml::to_string_pretty(self).wrap_err(i18n::t(lang, Key::ConfigErrSerialize))?;
+        let header = i18n::tf(lang, Key::ConfigFileHeaderTemplate, &[&SECRET_ENV]);
+        std::fs::write(&path, format!("{header}{body}"))
+            .wrap_err_with(|| i18n::tf(lang, Key::ConfigErrWriteTemplate, &[&path.display()]))?;
+        restrict_permissions(&path, lang)?;
         Ok(path)
     }
 
@@ -123,12 +133,11 @@ impl Config {
 
     /// Dónde escribe el asistente: reusa el archivo existente si lo hay, si no
     /// crea el del directorio de config del usuario.
-    pub fn write_path() -> Result<PathBuf> {
+    pub fn write_path(lang: Lang) -> Result<PathBuf> {
         if let Some(path) = Self::existing_path() {
             return Ok(path);
         }
-        user_config_path()
-            .ok_or_else(|| eyre!("no se pudo resolver el directorio de config del usuario"))
+        user_config_path().ok_or_else(|| eyre!(i18n::t(lang, Key::ConfigErrNoUserDir)))
     }
 
     /// Secret efectivo: la variable de entorno gana sobre el archivo.
@@ -146,13 +155,13 @@ fn user_config_path() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn restrict_permissions(path: &std::path::Path) -> Result<()> {
+fn restrict_permissions(path: &std::path::Path, lang: Lang) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .wrap_err_with(|| format!("no se pudo aplicar 0600 a {}", path.display()))
+        .wrap_err_with(|| i18n::tf(lang, Key::ConfigErrPermsTemplate, &[&path.display()]))
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_path: &std::path::Path) -> Result<()> {
+fn restrict_permissions(_path: &std::path::Path, _lang: Lang) -> Result<()> {
     Ok(())
 }

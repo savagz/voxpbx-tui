@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use crate::deps::{self, CheckState};
+use crate::i18n::{self, Key};
 use crate::setup::{Field, ProbeState, SetupForm, SetupMode};
 use crate::theme::{Status, Theme, glyph, hazard_stripe};
 
@@ -33,10 +34,13 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &T
 }
 
 fn render_panel(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
-    let title = match form.mode {
-        SetupMode::FirstRun => "puesta en marcha · conexión asterisk",
-        SetupMode::Edit => "configuración · conexión asterisk",
-    };
+    let title = i18n::t(
+        form.language,
+        match form.mode {
+            SetupMode::FirstRun => Key::SetupTitleFirstRun,
+            SetupMode::Edit => Key::SetupTitleEdit,
+        },
+    );
 
     let block = panel::block(theme, title, theme.accent_primary, true)
         .title_bottom(panel::readout(theme, "voxpbx", theme.fg_muted));
@@ -65,10 +69,13 @@ fn render_panel(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) 
 }
 
 fn render_stripe(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
-    let text = match form.mode {
-        SetupMode::FirstRun => "PRIMER ARRANQUE — CARGÁ LOS DATOS DEL MANAGER DE ASTERISK",
-        SetupMode::Edit => "LOS CAMBIOS SE APLICAN EN CALIENTE AL GUARDAR",
-    };
+    let text = i18n::t(
+        form.language,
+        match form.mode {
+            SetupMode::FirstRun => Key::SetupStripeFirstRun,
+            SetupMode::Edit => Key::SetupStripeEdit,
+        },
+    );
 
     let stripe_width = area
         .width
@@ -100,7 +107,8 @@ fn field_line<'a>(field: Field, form: &SetupForm, theme: &Theme) -> Line<'a> {
     let value = form.value_of(field);
 
     let marker = if focused { "▌" } else { " " };
-    let label = format!("{:<width$}", field.label(), width = LABEL_WIDTH);
+    let lang = form.language;
+    let label = format!("{:<width$}", field.label(lang), width = LABEL_WIDTH);
 
     let value_style = match field {
         Field::Enabled if form.enabled => theme.style_for(Status::Ok),
@@ -124,8 +132,9 @@ fn field_line<'a>(field: Field, form: &SetupForm, theme: &Theme) -> Line<'a> {
     ];
 
     if focused && field != Field::Enabled {
+        let cursor = if field == Field::Language { " ◀ ▶" } else { "▏" };
         spans.push(Span::styled(
-            "▏",
+            cursor,
             theme.style_for_color(theme.accent_primary),
         ));
     }
@@ -133,10 +142,10 @@ fn field_line<'a>(field: Field, form: &SetupForm, theme: &Theme) -> Line<'a> {
     if field == Field::Interface && !form.interfaces.is_empty() {
         let ips = form
             .selected_interface()
-            .map(|i| i.summary())
-            .unwrap_or_else(|| "desconocida".to_string());
+            .map(|i| i.summary(lang))
+            .unwrap_or_else(|| i18n::t(lang, Key::SetupUnknownInterface).to_string());
         spans.push(Span::styled(
-            format!("   {ips}  ({} detectadas)", form.interfaces.len()),
+            i18n::tf(lang, Key::SetupDetectedTemplate, &[&ips, &form.interfaces.len()]),
             theme.label_style(),
         ));
     }
@@ -147,7 +156,7 @@ fn field_line<'a>(field: Field, form: &SetupForm, theme: &Theme) -> Line<'a> {
 fn render_hint(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
     let line = Line::from(vec![
         Span::styled(" ▸ ", theme.style_for_color(theme.accent_secondary)),
-        Span::styled(form.field().hint().to_string(), theme.label_style()),
+        Span::styled(form.field().hint(form.language).to_string(), theme.label_style()),
     ]);
     frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), area);
 }
@@ -165,6 +174,7 @@ fn render_diagnostics(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &T
 }
 
 fn render_deps(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
+    let lang = form.language;
     let all_ok = form.deps.all_ok();
     let accent = if all_ok { theme.ok } else { theme.warning };
 
@@ -172,15 +182,15 @@ fn render_deps(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
         .deps
         .package_manager
         .map(|pm| pm.label().to_string())
-        .unwrap_or_else(|| "sin gestor".to_string());
+        .unwrap_or_else(|| i18n::t(lang, Key::SetupNoPackageManager).to_string());
 
-    let block = panel::block(theme, "dependencias del análisis sip", accent, false)
+    let block = panel::block(theme, i18n::t(lang, Key::SetupDepsTitle), accent, false)
         .title_bottom(panel::readout(theme, &pm_label, theme.fg_muted));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let mut lines = Vec::new();
-    for (name, state) in form.deps.checks() {
+    for (name, state) in form.deps.checks(lang) {
         let (status, mark) = match state {
             CheckState::Ok(_) => (Status::Ok, glyph::LED_ON),
             CheckState::Missing { .. } => (Status::Error, glyph::LED_OFF),
@@ -205,29 +215,30 @@ fn render_deps(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
 }
 
 fn render_probe(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
+    let lang = form.language;
     let (status, title) = match &form.probe {
-        ProbeState::Idle => (Status::Info, "prueba de conexión"),
-        ProbeState::Running => (Status::Warning, "probando…"),
-        ProbeState::Ok(_) => (Status::Ok, "conexión verificada"),
-        ProbeState::Failed(_) => (Status::Error, "conexión rechazada"),
+        ProbeState::Idle => (Status::Info, Key::ProbeIdleTitle),
+        ProbeState::Running => (Status::Warning, Key::ProbeRunningTitle),
+        ProbeState::Ok(_) => (Status::Ok, Key::ProbeOkTitle),
+        ProbeState::Failed(_) => (Status::Error, Key::ProbeFailedTitle),
     };
 
-    let block = panel::block(theme, title, theme.color_for(status), false);
+    let block = panel::block(theme, i18n::t(lang, title), theme.color_for(status), false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let lines = match &form.probe {
         ProbeState::Idle => vec![Line::from(Span::styled(
-            "F5 conecta y hace login contra AMI con estos datos, sin tocar la sesión actual.",
+            i18n::t(lang, Key::ProbeIdleText),
             theme.label_style(),
         ))],
         ProbeState::Running => vec![Line::from(Span::styled(
-            "Conectando al manager…",
+            i18n::t(lang, Key::ProbeRunningText),
             theme.style_for(Status::Warning),
         ))],
         ProbeState::Ok(banner) => vec![
             Line::from(Span::styled(
-                "Login aceptado por Asterisk.",
+                i18n::t(lang, Key::ProbeOkText),
                 theme.style_for(Status::Ok),
             )),
             Line::from(Span::styled(banner.clone(), theme.readout_style())),
@@ -249,7 +260,7 @@ fn render_message(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme
         ])
     } else if let Some(notice) = &form.notice {
         Line::from(vec![
-            Span::styled(" AVISO ", theme.plate_style(theme.info)),
+            Span::styled(i18n::t(form.language, Key::HbNotice), theme.plate_style(theme.info)),
             Span::styled(format!(" {notice}"), theme.style_for(Status::Info)),
         ])
     } else {
@@ -260,24 +271,29 @@ fn render_message(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme
 }
 
 fn render_keys(frame: &mut Frame, area: Rect, form: &SetupForm, theme: &Theme) {
+    let lang = form.language;
     let cancel = match form.mode {
-        SetupMode::FirstRun => "salir",
-        SetupMode::Edit => "cancelar",
+        SetupMode::FirstRun => Key::HbQuit,
+        SetupMode::Edit => Key::SetupKeyCancel,
+    };
+
+    let label = |key: Key, gap: &str| -> Span<'static> {
+        Span::styled(format!(" {}{gap}", i18n::t(lang, key)), theme.label_style())
     };
 
     let spans = vec![
         Span::styled(" ENTER ", theme.plate_style(theme.ok)),
-        Span::styled(" guardar   ", theme.label_style()),
+        label(Key::SetupKeySave, "   "),
         Span::styled(" F5 ", theme.plate_style(theme.accent_secondary)),
-        Span::styled(" probar   ", theme.label_style()),
+        label(Key::SetupKeyTest, "   "),
         Span::styled(" F9 ", theme.plate_style(theme.accent_secondary)),
-        Span::styled(" rechequear   ", theme.label_style()),
+        label(Key::SetupKeyRecheck, "   "),
         Span::styled(" F10 ", theme.plate_style(theme.warning)),
-        Span::styled(" reparar   ", theme.label_style()),
+        label(Key::SetupKeyFix, "   "),
         Span::styled(" F2 ", theme.plate_style(theme.accent_tertiary)),
-        Span::styled(" ver clave   ", theme.label_style()),
+        label(Key::SetupKeyShowSecret, "   "),
         Span::styled(" ESC ", theme.plate_style(theme.error)),
-        Span::styled(format!(" {cancel}"), theme.label_style()),
+        label(cancel, ""),
     ];
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);

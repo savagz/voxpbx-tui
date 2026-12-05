@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use chrono::Local;
+use jiff::Timestamp;
 use crossterm::event::{KeyEvent, KeyEventKind};
 #[cfg(test)]
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -10,9 +10,10 @@ use crate::ami::client::AmiSettings;
 use crate::ami::{Channel, ConnState, CoreStatus, Peer, Queue};
 use crate::config::{AmiConfig, CaptureConfig, Config};
 use crate::event::AppEvent;
+use crate::i18n::{self, Key, Lang};
 use crate::keys::{self, AppAction};
 use crate::setup::{SetupForm, SetupMode, SetupOutcome};
-use crate::sip_capture::CaptureStatus;
+use crate::sip_capture::{CaptureError, CaptureStatus};
 use crate::sip_capture::analysis::{self, TraceSummary};
 use crate::sip_capture::packet::SipPacketRecord;
 use crate::sysmon::snapshot::HostSnapshot;
@@ -33,7 +34,8 @@ pub struct Reload {
 /// async (probar AMI) o adueñarse de la terminal (correr `sudo`).
 #[derive(Debug, Clone)]
 pub enum PendingAction {
-    TestConnection(Box<AmiConfig>),
+    /// Lleva el idioma del panel: el motivo de un rechazo se muestra ahí.
+    TestConnection(Box<AmiConfig>, Lang),
     RunFix(Vec<String>),
 }
 
@@ -59,7 +61,7 @@ pub struct App {
     pub queues: Vec<Queue>,
     pub host: HostSnapshot,
     pub sip_packets: VecDeque<SipPacketRecord>,
-    pub sip_capture_error: Option<String>,
+    pub sip_capture_error: Option<CaptureError>,
     pub sip_capture_status: Option<CaptureStatus>,
     pub sip_filter_index: Option<usize>,
     pub sip_selected_row: usize,
@@ -67,7 +69,7 @@ pub struct App {
     /// navegar a mano (si no, el cursor pelearía contra el tráfico entrante).
     pub sip_follow: bool,
     pub sip_trace_active: bool,
-    pub sip_trace_started_at: Option<chrono::DateTime<Local>>,
+    pub sip_trace_started_at: Option<Timestamp>,
     pub sip_trace_summary: Option<TraceSummary>,
     /// Call-ID de la llamada mostrada en la vista de secuencia (ladder). `None`
     /// = lista plana. Se abre con Enter sobre un paquete, se cierra con Esc.
@@ -108,6 +110,12 @@ impl App {
             sip_call_flow: None,
             sip_call_flow_selected: 0,
         }
+    }
+
+    /// Idioma activo de la TUI: el guardado en la config, que el panel de
+    /// configuración cambia en caliente.
+    pub fn lang(&self) -> Lang {
+        self.config.ui.language
     }
 
     pub fn take_pending(&mut self) -> Option<PendingAction> {
@@ -241,7 +249,7 @@ impl App {
             SetupOutcome::Cancel => self.setup = None,
             SetupOutcome::Recheck => setup.recheck(),
             SetupOutcome::TestConnection(ami) => {
-                self.pending = Some(PendingAction::TestConnection(ami));
+                self.pending = Some(PendingAction::TestConnection(ami, setup.language));
             }
             SetupOutcome::RunFix(command) => {
                 self.pending = Some(PendingAction::RunFix(command));
@@ -273,13 +281,14 @@ impl App {
 
                 self.setup = None;
                 self.toast = Some((
-                    format!("Configuración guardada en {}", path.display()),
+                    i18n::tf(self.lang(), Key::ConfigSavedTemplate, &[&path.display()]),
                     Status::Ok,
                 ));
             }
             Err(e) => {
                 if let Some(setup) = self.setup.as_mut() {
-                    setup.error = Some(format!("No se pudo guardar: {e}"));
+                    setup.error =
+                        Some(i18n::tf(setup.language, Key::ConfigSaveFailedTemplate, &[&e]));
                 }
             }
         }
@@ -406,7 +415,7 @@ impl App {
             return;
         }
         self.sip_trace_summary = None;
-        self.sip_trace_started_at = Some(Local::now());
+        self.sip_trace_started_at = Some(Timestamp::now());
         self.sip_trace_active = true;
     }
 
@@ -418,7 +427,7 @@ impl App {
         let Some(peer) = self.sip_selected_peer() else {
             return;
         };
-        let stopped_at = Local::now();
+        let stopped_at = Timestamp::now();
         // AMI puede devolver la IP vacía o un placeholder: el análisis sigue
         // siendo posible identificando la extensión por las URIs From/To.
         let ip = peer.ip.parse().ok();
@@ -447,7 +456,7 @@ mod tests {
     fn packet(id: u64, method: &str, call_id: &str) -> SipPacketRecord {
         SipPacketRecord {
             id,
-            ts: Local::now(),
+            ts: Timestamp::now(),
             src: "10.0.0.5:5060".parse().unwrap(),
             dst: "10.0.0.1:5060".parse().unwrap(),
             transport: Transport::Udp,

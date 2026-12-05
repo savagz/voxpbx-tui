@@ -19,3 +19,5 @@ tick_rate_ms = 250
 refresh_channels_secs = 2
 refresh_peers_secs = 5
 refresh_queues_secs = 3
+# Idioma de la interfaz: "es" o "en". Se cambia también desde el panel (C).
+language = "es"

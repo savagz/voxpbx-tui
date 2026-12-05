@@ -9,6 +9,9 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::clock;
+use crate::i18n::{self, Key};
+use crate::sip_capture::CaptureError;
 use crate::sip_capture::analysis::{CallOutcome, Severity, TraceSummary};
 use crate::sip_capture::packet::SipPacketRecord;
 use crate::theme::Status;
@@ -77,26 +80,24 @@ fn selected_index(app: &App, packets: &[&SipPacketRecord]) -> Option<usize> {
     })
 }
 
-fn render_error(frame: &mut Frame, area: Rect, app: &App, err: &str) {
+fn render_error(frame: &mut Frame, area: Rect, app: &App, err: &CaptureError) {
     let theme = &app.theme;
-    let block = panel::block(theme, "sip trace · fuera de servicio", theme.error, true);
+    let lang = app.lang();
+    let block = panel::block(theme, i18n::t(lang, Key::SipOutOfService), theme.error, true);
 
     let lines = vec![
         Line::from(Span::styled(
-            format!("Captura deshabilitada: {err}"),
+            i18n::tf(lang, Key::SipCaptureDisabledTemplate, &[&err.localized(lang)]),
             theme.style_for(Status::Error),
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Verificá que la interfaz configurada exista y que el binario tenga permisos de captura.",
+            i18n::t(lang, Key::SipCheckInterface),
             theme.label_style(),
         )),
         Line::from(vec![
             Span::styled(" C ", theme.plate_style(theme.accent_primary)),
-            Span::styled(
-                " abre la configuración: ahí se re-chequea libpcap y se aplican los permisos (F10).",
-                theme.label_style(),
-            ),
+            Span::styled(i18n::t(lang, Key::SipOpenConfigHint), theme.label_style()),
         ]),
     ];
 
@@ -109,7 +110,7 @@ fn render_error(frame: &mut Frame, area: Rect, app: &App, err: &str) {
 fn filter_label(app: &App) -> String {
     match app.sip_selected_peer() {
         Some(peer) => format!("ext {} · {}", peer.name, peer.tech.label()),
-        None => "todas las extensiones".to_string(),
+        None => i18n::t(app.lang(), Key::SipAllExtensions).to_string(),
     }
 }
 
@@ -139,16 +140,14 @@ fn render_notice(frame: &mut Frame, area: Rect, app: &App, filtered: &[&SipPacke
         return;
     }
     let theme = &app.theme;
+    let lang = app.lang();
 
     let line = if blind_capture(app) {
         let status = app.sip_capture_status.as_ref().expect("blind implica status");
         Line::from(vec![
-            Span::styled(" SIN SIP ", theme.plate_style(theme.warning)),
+            Span::styled(i18n::t(lang, Key::SipNoSipPlate), theme.plate_style(theme.warning)),
             Span::styled(
-                format!(
-                    " {} paquetes pasaron el filtro ({}) pero ninguno es SIP legible: revisá los puertos, o el tráfico está cifrado (TLS).",
-                    status.seen, status.filter
-                ),
+                i18n::tf(lang, Key::SipBlindTemplate, &[&status.seen, &status.filter]),
                 theme.style_for(Status::Warning),
             ),
         ])
@@ -157,14 +156,17 @@ fn render_notice(frame: &mut Frame, area: Rect, app: &App, filtered: &[&SipPacke
             .sip_selected_peer()
             .expect("empty_filter implica peer");
         Line::from(vec![
-            Span::styled(" SIN COINCIDENCIAS ", theme.plate_style(theme.warning)),
+            Span::styled(i18n::t(lang, Key::SipNoMatchesPlate), theme.plate_style(theme.warning)),
             Span::styled(
-                format!(
-                    " ext {} [{}] (IP según AMI: {}) no aparece en los {} paquetes capturados. F cambia de extensión.",
-                    peer.name,
-                    peer.tech.label(),
-                    if peer.ip.is_empty() { "—" } else { &peer.ip },
-                    app.sip_packets.len()
+                i18n::tf(
+                    lang,
+                    Key::SipNoMatchesTemplate,
+                    &[
+                        &peer.name,
+                        &peer.tech.label(),
+                        &if peer.ip.is_empty() { "—" } else { peer.ip.as_str() },
+                        &app.sip_packets.len(),
+                    ],
                 ),
                 theme.style_for(Status::Warning),
             ),
@@ -192,7 +194,10 @@ fn render_mix(frame: &mut Frame, area: Rect, app: &App, packets: &[&SipPacketRec
     let mut mix: Vec<(String, usize)> = counts.into_iter().collect();
     mix.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let mut spans = vec![Span::styled(" MEZCLA ", theme.plate_style(theme.accent_secondary))];
+    let mut spans = vec![Span::styled(
+        i18n::t(app.lang(), Key::SipMixPlate),
+        theme.plate_style(theme.accent_secondary),
+    )];
     for (label, count) in mix.iter().take(8) {
         spans.push(Span::styled(format!("  {label} "), theme.value_style()));
         spans.push(Span::styled(count.to_string(), theme.readout_style()));
@@ -209,9 +214,10 @@ fn render_list(
     accent: Color,
 ) {
     let theme = &app.theme;
+    let lang = app.lang();
 
     let (border, footer, footer_color) = if app.sip_trace_active {
-        (theme.error, "● GRABANDO · S detiene".to_string(), theme.error)
+        (theme.error, i18n::t(lang, Key::SipRecordingFooter).to_string(), theme.error)
     } else {
         (accent, capture_footer(app, packets.len()), theme.fg_muted)
     };
@@ -224,12 +230,18 @@ fn render_list(
     )
     .title_bottom(panel::readout(theme, &footer, footer_color));
 
-    let header = Row::new(["HORA", "ORIGEN", "DESTINO", "MENSAJE", "CALL-ID"])
+    let header = Row::new([
+        i18n::t(lang, Key::ColTime),
+        i18n::t(lang, Key::ColSource),
+        i18n::t(lang, Key::ColDestination),
+        i18n::t(lang, Key::ColMessage),
+        "CALL-ID",
+    ])
         .style(theme.table_header_style());
 
     let rows = packets.iter().map(|p| {
         Row::new([
-            p.ts.format("%H:%M:%S%.3f").to_string(),
+            clock::local(p.ts, "%H:%M:%S%.3f"),
             p.src.to_string(),
             p.dst.to_string(),
             p.summary.short(),
@@ -262,24 +274,23 @@ fn render_list(
 /// Pie del panel: de dónde sale el tráfico y cuánto de lo capturado se reconoció
 /// como SIP. Es el dato que separa "no llega nada" de "llega pero no se parsea".
 fn capture_footer(app: &App, shown: usize) -> String {
-    let follow = if app.sip_follow {
-        "siguiendo (G)"
-    } else {
-        "detenido (G sigue)"
-    };
+    let lang = app.lang();
+    let follow = i18n::t(lang, if app.sip_follow { Key::SipFollowing } else { Key::SipPaused });
 
     match &app.sip_capture_status {
-        Some(status) => format!(
-            "{} · {} · {} vistos / {} SIP · {shown} en lista · {follow} · ↵ secuencia · L limpiar",
-            status.interface, status.link, status.seen, status.parsed
+        Some(status) => i18n::tf(
+            lang,
+            Key::SipFooterStatusTemplate,
+            &[&status.interface, &status.link, &status.seen, &status.parsed, &shown, &follow],
         ),
-        None => format!("{shown} paquetes · {follow} · ↵ secuencia · L limpiar"),
+        None => i18n::tf(lang, Key::SipFooterTemplate, &[&shown, &follow]),
     }
 }
 
 fn render_detail(frame: &mut Frame, area: Rect, app: &App, selected: Option<&SipPacketRecord>) {
     let theme = &app.theme;
-    let block = panel::block(theme, "detalle del mensaje", theme.accent_secondary, false);
+    let lang = app.lang();
+    let block = panel::block(theme, i18n::t(lang, Key::SipDetailTitle), theme.accent_secondary, false);
 
     let lines = match selected {
         Some(p) => {
@@ -317,7 +328,7 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App, selected: Option<&Sip
             ]
         }
         None => vec![Line::from(Span::styled(
-            "Sin paquetes capturados todavía.",
+            i18n::t(lang, Key::SipNoPackets),
             theme.label_style(),
         ))],
     };
@@ -330,6 +341,7 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App, selected: Option<&Sip
 
 fn render_summary(frame: &mut Frame, area: Rect, app: &App, summary: &TraceSummary) {
     let theme = &app.theme;
+    let lang = app.lang();
 
     // La peor severidad entre las llamadas decide el color: un aviso ("todavía
     // sonando", "registro acortado") no debería pintar el panel entero como
@@ -340,21 +352,20 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App, summary: &TraceSumma
         .map(CallOutcome::severity)
         .max()
         .unwrap_or(Severity::Ok);
-    let (verdict_text, verdict_status) = match (&summary.fault, worst) {
+    let (verdict_text, verdict_status) = match (summary.fault(lang), worst) {
         (Some(fault), Severity::Fault) | (Some(fault), Severity::Ok) => {
-            (format!("FALLA: {fault}"), Status::Error)
+            (i18n::tf(lang, Key::SipVerdictFaultTemplate, &[&fault]), Status::Error)
         }
-        (Some(fault), Severity::Notice) => (format!("AVISO: {fault}"), Status::Warning),
-        (None, _) => (
-            "Sin fallas detectadas en la ventana capturada.".to_string(),
-            Status::Ok,
-        ),
+        (Some(fault), Severity::Notice) => {
+            (i18n::tf(lang, Key::SipVerdictNoticeTemplate, &[&fault]), Status::Warning)
+        }
+        (None, _) => (i18n::t(lang, Key::SipVerdictOk).to_string(), Status::Ok),
     };
     let verdict_color = theme.color_for(verdict_status);
 
     let block = panel::block(
         theme,
-        &format!("diagnóstico · ext {}", summary.extension),
+        &i18n::tf(lang, Key::SipDiagnosisTemplate, &[&summary.extension]),
         verdict_color,
         true,
     )
@@ -362,17 +373,17 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App, summary: &TraceSumma
         theme,
         &format!(
             "{} → {}",
-            summary.started_at.format("%H:%M:%S"),
-            summary.stopped_at.format("%H:%M:%S")
+            clock::local(summary.started_at, "%H:%M:%S"),
+            clock::local(summary.stopped_at, "%H:%M:%S")
         ),
         theme.fg_muted,
     ));
 
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("PAQUETES ", theme.label_style()),
+            Span::styled(i18n::t(lang, Key::SipPackets), theme.label_style()),
             Span::styled(summary.packet_count.to_string(), theme.readout_style()),
-            Span::styled("   LLAMADAS ", theme.label_style()),
+            Span::styled(i18n::t(lang, Key::SipCalls), theme.label_style()),
             Span::styled(summary.calls.len().to_string(), theme.readout_style()),
         ]),
         Line::from(Span::styled(verdict_text, theme.style_for(verdict_status))),
@@ -380,7 +391,10 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App, summary: &TraceSumma
     ];
 
     for call in &summary.calls {
-        let status = call.final_status.as_deref().unwrap_or("sin respuesta");
+        let status = call
+            .final_status
+            .as_deref()
+            .unwrap_or(i18n::t(lang, Key::SipNoResponse));
         let call_status = match call.severity() {
             Severity::Fault => Status::Error,
             Severity::Notice => Status::Warning,
@@ -398,7 +412,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App, summary: &TraceSumma
             ));
         }
         lines.push(Line::from(row));
-        if let Some(issue) = &call.issue {
+        if let Some(issue) = call.issue(lang) {
             lines.push(Line::from(Span::styled(
                 format!("  └ {issue}"),
                 theme.style_for(call_status),
@@ -499,16 +513,18 @@ fn render_ladder(
     accent: Color,
 ) {
     let theme = &app.theme;
-    let block = panel::block(theme, &format!("secuencia · {call_id}"), accent, false)
-        .title_bottom(panel::readout(
-            theme,
-            "↑↓ moverse · Esc volver a la lista",
-            theme.fg_muted,
-        ));
+    let lang = app.lang();
+    let block = panel::block(
+        theme,
+        &i18n::tf(lang, Key::SipSequenceTemplate, &[&call_id]),
+        accent,
+        false,
+    )
+    .title_bottom(panel::readout(theme, i18n::t(lang, Key::SipLadderHint), theme.fg_muted));
 
     if packets.is_empty() {
         frame.render_widget(
-            Paragraph::new("Esta llamada ya no tiene paquetes en el buffer.")
+            Paragraph::new(i18n::t(lang, Key::SipCallGone))
                 .block(block)
                 .wrap(Wrap { trim: true }),
             area,
@@ -534,8 +550,8 @@ fn render_ladder(
         // es lo que responde "¿cuánto tardó en contestar esto?" fila a fila.
         let delta = match i.checked_sub(1) {
             Some(prev) => {
-                let ms = (p.ts - packets[prev].ts).num_milliseconds().max(0);
-                format!("+{:.3}s", ms as f64 / 1000.0)
+                let secs = (p.ts - packets[prev].ts).as_secs_f64().max(0.0);
+                format!("+{secs:.3}s")
             }
             None => "+0.000s".to_string(),
         };
@@ -568,7 +584,7 @@ mod tests {
     use crate::app::Reload;
     use crate::config::Config;
     use crate::sip_capture::packet::{SipSummary, Transport};
-    use chrono::Local;
+    use jiff::Timestamp;
     use ratatui::{Terminal, backend::TestBackend};
     use tokio::sync::watch;
 
@@ -582,7 +598,7 @@ mod tests {
     fn packet(id: u64, method: &str, from_user: &str) -> SipPacketRecord {
         SipPacketRecord {
             id,
-            ts: Local::now(),
+            ts: Timestamp::now(),
             src: "10.0.0.5:5060".parse().unwrap(),
             dst: "10.0.0.1:5060".parse().unwrap(),
             transport: Transport::Udp,

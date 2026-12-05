@@ -1,9 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 
-use chrono::{DateTime, Local};
+use jiff::Timestamp;
 
 use super::packet::{self, SipPacketRecord, SipSummary};
+use crate::i18n::{self, Key, Lang};
 
 /// Repeticiones de la misma petición (mismo Call-ID + CSeq + método) a partir
 /// de las cuales se considera retransmisión por pérdida de paquete o falta de
@@ -151,15 +152,24 @@ pub enum Severity {
     Fault,
 }
 
+/// Retransmisiones de una misma petición (método + CSeq) y el lapso entre la
+/// primera y la última: "7 INVITEs en 32s" es diagnóstico, "hubo
+/// retransmisiones" no.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Retransmission {
+    pub method: String,
+    pub count: u32,
+    pub span_sec: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct CallOutcome {
     pub call_id: String,
     pub method: String,
     pub final_status: Option<String>,
     pub retransmissions: u32,
-    /// Texto para mostrar de un vistazo: la unión de todos los hallazgos
-    /// tipados de abajo. `None` sólo cuando ninguno disparó.
-    pub issue: Option<String>,
+    /// Detalle por petición retransmitida, ordenado para que el texto sea estable.
+    pub retransmission_detail: Vec<Retransmission>,
     pub final_failure: Option<FinalFailure>,
     pub auth_loop: Option<AuthLoop>,
     pub ack_missing: Option<AckMissing>,
@@ -191,17 +201,122 @@ impl CallOutcome {
         }
         Severity::Ok
     }
+
+    /// Texto para mostrar de un vistazo: la unión de todos los hallazgos
+    /// tipados, en el idioma pedido. `None` sólo cuando ninguno disparó. Se
+    /// arma al dibujar (no al analizar) para que cambiar de idioma también
+    /// traduzca un diagnóstico ya calculado.
+    #[must_use]
+    pub fn issue(&self, lang: Lang) -> Option<String> {
+        let method = self.method.as_str();
+        let mut notes: Vec<String> = Vec::new();
+
+        // Sobre REGISTER, `registration_failure` responde la pregunta con más
+        // precisión que el `final_failure` genérico: mostrar las dos duplicaría
+        // el mismo hecho con dos redacciones.
+        if let Some(ff) = &self.final_failure
+            && self.registration_failure.is_none()
+        {
+            let mut text =
+                i18n::tf(lang, Key::AnFailedTemplate, &[&method, &ff.code, &ff.reason_phrase]);
+            if let Some(reason) = &ff.reason_header {
+                text.push_str(&format!(" (Reason: {reason})"));
+            } else if let Some(warning) = &ff.warning {
+                text.push_str(&format!(" (Warning: {warning})"));
+            }
+            notes.push(text);
+        }
+        if let Some(rf) = &self.registration_failure {
+            notes.push(match rf.kind {
+                RegistrationFailureKind::Rejected => {
+                    i18n::tf(lang, Key::AnRegRejectedTemplate, &[&rf.code])
+                }
+                RegistrationFailureKind::ShortenedExpiry => i18n::tf(
+                    lang,
+                    Key::AnRegShortenedTemplate,
+                    &[
+                        &rf.granted_expiry_sec.unwrap_or_default(),
+                        &rf.requested_expiry_sec.unwrap_or_default(),
+                    ],
+                ),
+            });
+        }
+        if let Some(ab) = &self.abandoned {
+            let key = match ab.kind {
+                AbandonedKind::Canceled => Key::AnCanceledTemplate,
+                AbandonedKind::NoFinalResponse => Key::AnNoFinalTemplate,
+            };
+            notes.push(i18n::tf(lang, key, &[&method, &format!("{:.1}", ab.elapsed_sec)]));
+        }
+        if let Some(al) = &self.auth_loop {
+            let why = i18n::t(
+                lang,
+                match al.kind {
+                    AuthLoopKind::CredentialFailure => Key::AnAuthCredentials,
+                    AuthLoopKind::SilentDrop => Key::AnAuthSilent,
+                },
+            );
+            notes.push(i18n::tf(lang, Key::AnAuthLoopTemplate, &[&method, &al.challenges, &why]));
+        }
+        if let Some(am) = &self.ack_missing {
+            notes.push(i18n::tf(
+                lang,
+                Key::AnAckMissingTemplate,
+                &[&format!("{:.1}", am.waited_sec), &am.answer_transmissions],
+            ));
+        }
+        if let Some(pdd) = &self.post_dial_delay {
+            notes.push(i18n::tf(
+                lang,
+                Key::AnPddTemplate,
+                &[
+                    &format!("{:.1}", pdd.delay_sec),
+                    &pdd.responded_with,
+                    &format!("{:.0}", pdd.threshold_sec),
+                ],
+            ));
+        }
+        if self.retransmissions >= RETRANSMISSION_THRESHOLD {
+            let detail = self
+                .retransmission_detail
+                .iter()
+                .map(|r| {
+                    i18n::tf(
+                        lang,
+                        Key::AnRetransTemplate,
+                        &[&r.count, &r.method, &format!("{:.1}", r.span_sec)],
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            notes.push(i18n::tf(lang, Key::AnPacketLossTemplate, &[&detail]));
+        }
+
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct TraceSummary {
     pub extension: String,
-    pub started_at: DateTime<Local>,
-    pub stopped_at: DateTime<Local>,
+    pub started_at: Timestamp,
+    pub stopped_at: Timestamp,
     pub packet_count: usize,
     pub calls: Vec<CallOutcome>,
-    /// `None` = sin fallas detectadas. `Some(..)` = resumen de la falla identificada.
-    pub fault: Option<String>,
+}
+
+impl TraceSummary {
+    /// `None` = sin fallas detectadas. `Some(..)` = resumen de la falla
+    /// identificada, en el idioma pedido. Sin paquetes de la extensión eso
+    /// mismo es la falla: no hay nada que diagnosticar.
+    #[must_use]
+    pub fn fault(&self, lang: Lang) -> Option<String> {
+        if self.packet_count == 0 {
+            return Some(i18n::t(lang, Key::AnNoTraffic).to_string());
+        }
+        let issues: Vec<String> = self.calls.iter().filter_map(|c| c.issue(lang)).collect();
+        (!issues.is_empty()).then(|| issues.join(" | "))
+    }
 }
 
 /// Analiza los paquetes SIP de la extensión entre `started_at` y `stopped_at` y
@@ -214,8 +329,8 @@ pub struct TraceSummary {
 pub fn analyze(
     peer_ip: Option<IpAddr>,
     extension: String,
-    started_at: DateTime<Local>,
-    stopped_at: DateTime<Local>,
+    started_at: Timestamp,
+    stopped_at: Timestamp,
     packets: &VecDeque<SipPacketRecord>,
 ) -> TraceSummary {
     let mut order: Vec<String> = Vec::new();
@@ -242,12 +357,6 @@ pub fn analyze(
             stopped_at,
             packet_count: 0,
             calls: Vec::new(),
-            fault: Some(
-                "No se capturó tráfico SIP de la extensión durante la ventana de captura \
-                 (posible extensión caída, sin registro activo, o interfaz/filtro de captura \
-                 incorrectos)."
-                    .to_string(),
-            ),
         };
     }
 
@@ -256,27 +365,19 @@ pub fn analyze(
         .map(|call_id| build_outcome(call_id, &groups))
         .collect();
 
-    let issues: Vec<String> = calls.iter().filter_map(|c| c.issue.clone()).collect();
-    let fault = if issues.is_empty() {
-        None
-    } else {
-        Some(issues.join(" | "))
-    };
-
     TraceSummary {
         extension,
         started_at,
         stopped_at,
         packet_count,
         calls,
-        fault,
     }
 }
 
 /// Segundos entre dos timestamps, ya en punto flotante — todas las
 /// detecciones de tiempo comparan contra umbrales en segundos.
-fn seconds_between(from: DateTime<Local>, to: DateTime<Local>) -> f64 {
-    to.signed_duration_since(from).num_milliseconds() as f64 / 1000.0
+fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {
+    (to - from).as_secs_f64()
 }
 
 fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>>) -> CallOutcome {
@@ -313,8 +414,6 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
         SipSummary::Response { code, .. } if *code >= 200 => Some(*p),
         _ => None,
     });
-
-    let mut notes: Vec<String> = Vec::new();
 
     // Detección 1 — error final. No aplica sobre un diálogo cancelado: ahí el
     // desenlace lo cuenta `abandoned`, no un código de error.
@@ -380,34 +479,6 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
         })
         .flatten();
 
-    // Sobre REGISTER, `registration_failure` responde la pregunta con más
-    // precisión que el `final_failure` genérico — mostrar las dos duplicaría
-    // el mismo hecho con dos redacciones.
-    if let Some(ff) = &final_failure
-        && registration_failure.is_none()
-    {
-        let mut text = format!("{method}: falló con {} {}", ff.code, ff.reason_phrase);
-        if let Some(reason) = &ff.reason_header {
-            text.push_str(&format!(" (Reason: {reason})"));
-        } else if let Some(warning) = &ff.warning {
-            text.push_str(&format!(" (Warning: {warning})"));
-        }
-        notes.push(text);
-    }
-    if let Some(rf) = &registration_failure {
-        let text = match rf.kind {
-            RegistrationFailureKind::Rejected => {
-                format!("REGISTER: rechazado con {}", rf.code)
-            }
-            RegistrationFailureKind::ShortenedExpiry => format!(
-                "REGISTER: aceptado por {}s en vez de los {}s pedidos (se re-registrará antes)",
-                rf.granted_expiry_sec.unwrap_or_default(),
-                rf.requested_expiry_sec.unwrap_or_default()
-            ),
-        };
-        notes.push(text);
-    }
-
     // Detección 5 — abandonada: canceló el llamante, o nunca llegó respuesta
     // final (y no fue por un CANCEL, que ya tiene su propia rama).
     let abandoned = if canceled || true_final.is_none() {
@@ -426,19 +497,6 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
     } else {
         None
     };
-    if let Some(ab) = &abandoned {
-        let text = match ab.kind {
-            AbandonedKind::Canceled => {
-                format!("{method}: cancelada por el llamante a los {:.1}s", ab.elapsed_sec)
-            }
-            AbandonedKind::NoFinalResponse => format!(
-                "{method}: sin respuesta final tras {:.1}s (posible timeout, extensión \
-                 inalcanzable, o la llamada seguía sonando al cerrar la captura)",
-                ab.elapsed_sec
-            ),
-        };
-        notes.push(text);
-    }
 
     // Detección 2 — bucle de autenticación.
     let challenges = group
@@ -460,16 +518,6 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
             challenges,
         }
     });
-    if let Some(al) = &auth_loop {
-        let why = match al.kind {
-            AuthLoopKind::CredentialFailure => "credenciales rechazadas",
-            AuthLoopKind::SilentDrop => "nunca envía Authorization",
-        };
-        notes.push(format!(
-            "{method}: bucle de autenticación, {} desafíos 401/407, {why}",
-            al.challenges
-        ));
-    }
 
     // Detección 4 — ACK ausente, sólo tiene sentido sobre un INVITE
     // confirmado con 2xx.
@@ -502,12 +550,6 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
             })
         })
         .flatten();
-    if let Some(am) = &ack_missing {
-        notes.push(format!(
-            "INVITE: 200 OK nunca confirmado con ACK, {:.1}s de espera ({} transmisión(es) de la respuesta)",
-            am.waited_sec, am.answer_transmissions
-        ));
-    }
 
     // Detección 6 — post-dial delay, sólo sobre INVITE.
     let post_dial_delay = (method == "INVITE")
@@ -529,17 +571,11 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
             })
         })
         .flatten();
-    if let Some(pdd) = &post_dial_delay {
-        notes.push(format!(
-            "INVITE: {:.1}s hasta el primer {} (umbral {:.0}s, Tabla 2/E.721)",
-            pdd.delay_sec, pdd.responded_with, pdd.threshold_sec
-        ));
-    }
 
     // Detección 3 — retransmisiones, por (método, CSeq). Cuenta de siempre;
     // ahora también reporta el lapso, porque "7 INVITEs en 32s" es
     // diagnóstico y "se detectaron retransmisiones" no.
-    let mut transmissions: HashMap<(&str, &str), Vec<DateTime<Local>>> = HashMap::new();
+    let mut transmissions: HashMap<(&str, &str), Vec<Timestamp>> = HashMap::new();
     for p in group.iter() {
         if let SipSummary::Request { method, cseq } = &p.summary {
             transmissions
@@ -549,7 +585,7 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
         }
     }
     let mut retransmissions: u32 = 0;
-    let mut retrans_notes: Vec<String> = Vec::new();
+    let mut retransmission_detail: Vec<Retransmission> = Vec::new();
     for ((method, _cseq), mut txs) in transmissions {
         if txs.len() < 2 {
             continue;
@@ -557,23 +593,25 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
         txs.sort();
         let count = txs.len() as u32 - 1;
         retransmissions += count;
-        let span = seconds_between(txs[0], txs[txs.len() - 1]);
-        retrans_notes.push(format!("{count} retransmisiones de {method} en {span:.1}s"));
+        retransmission_detail.push(Retransmission {
+            method: method.to_string(),
+            count,
+            span_sec: seconds_between(txs[0], txs[txs.len() - 1]),
+        });
     }
-    if retransmissions >= RETRANSMISSION_THRESHOLD {
-        retrans_notes.sort();
-        notes.push(format!(
-            "posible pérdida de paquetes ({})",
-            retrans_notes.join(", ")
-        ));
-    }
+    // El HashMap no tiene orden: sin esto el texto cambiaría entre dibujos.
+    retransmission_detail.sort_by(|a, b| {
+        (a.count, &a.method)
+            .cmp(&(b.count, &b.method))
+            .then(a.span_sec.total_cmp(&b.span_sec))
+    });
 
     CallOutcome {
         call_id,
         method,
         final_status,
         retransmissions,
-        issue: (!notes.is_empty()).then(|| notes.join("; ")),
+        retransmission_detail,
         final_failure,
         auth_loop,
         ack_missing,
@@ -587,12 +625,12 @@ fn build_outcome(call_id: String, groups: &HashMap<String, Vec<&SipPacketRecord>
 mod tests {
     use super::*;
     use crate::sip_capture::packet::Transport;
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-    fn base(ts: DateTime<Local>, summary: SipSummary) -> SipPacketRecord {
+    fn base(ts: Timestamp, summary: SipSummary) -> SipPacketRecord {
         SipPacketRecord {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             ts,
@@ -614,7 +652,7 @@ mod tests {
         }
     }
 
-    fn request(ts: DateTime<Local>, method: &str, cseq_num: u32) -> SipPacketRecord {
+    fn request(ts: Timestamp, method: &str, cseq_num: u32) -> SipPacketRecord {
         base(
             ts,
             SipSummary::Request {
@@ -624,7 +662,7 @@ mod tests {
         )
     }
 
-    fn response(ts: DateTime<Local>, status: &str, code: u16, method: &str, cseq_num: u32) -> SipPacketRecord {
+    fn response(ts: Timestamp, status: &str, code: u16, method: &str, cseq_num: u32) -> SipPacketRecord {
         base(
             ts,
             SipSummary::Response {
@@ -635,10 +673,10 @@ mod tests {
         )
     }
 
-    fn window(group: &[SipPacketRecord]) -> (DateTime<Local>, DateTime<Local>) {
+    fn window(group: &[SipPacketRecord]) -> (Timestamp, Timestamp) {
         (
-            group.first().unwrap().ts - Duration::seconds(1),
-            group.last().unwrap().ts + Duration::seconds(1),
+            group.first().unwrap().ts - SignedDuration::from_secs(1),
+            group.last().unwrap().ts + SignedDuration::from_secs(1),
         )
     }
 
@@ -652,53 +690,54 @@ mod tests {
 
     #[test]
     fn un_final_4xx_se_reporta_con_su_reason_header() {
-        let t0 = Local::now();
-        let mut busy = response(t0 + Duration::seconds(1), "486 Busy Here", 486, "INVITE", 1);
+        let t0 = Timestamp::now();
+        let mut busy = response(t0 + SignedDuration::from_secs(1), "486 Busy Here", 486, "INVITE", 1);
         busy.reason_header = Some("Q.850;cause=17;text=\"user busy\"".to_string());
         let outcome = analyze_group(vec![request(t0, "INVITE", 1), busy]);
 
-        let ff = outcome.final_failure.expect("debe detectar el final failure");
+        let ff = outcome.final_failure.clone().expect("debe detectar el final failure");
         assert_eq!(ff.code, 486);
         assert_eq!(ff.reason_phrase, "Busy Here");
-        assert!(outcome.issue.unwrap().contains("Q.850;cause=17"));
+        assert!(outcome.issue(Lang::Es).unwrap().contains("Q.850;cause=17"));
     }
 
     #[test]
     fn un_cancel_se_distingue_de_una_llamada_sin_respuesta() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            request(t0 + Duration::seconds(2), "CANCEL", 2),
+            request(t0 + SignedDuration::from_secs(2), "CANCEL", 2),
         ]);
 
         assert_eq!(
-            outcome.abandoned.map(|a| a.kind),
+            outcome.abandoned.as_ref().map(|a| a.kind),
             Some(AbandonedKind::Canceled)
         );
-        assert!(outcome.issue.unwrap().contains("cancelada por el llamante"));
+        assert!(outcome.issue(Lang::Es).unwrap().contains("cancelada por el llamante"));
+        assert!(outcome.issue(Lang::En).unwrap().contains("canceled by the caller"));
     }
 
     #[test]
     fn una_llamada_sin_ninguna_respuesta_no_se_confunde_con_un_cancel() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![request(t0, "INVITE", 1)]);
 
         assert_eq!(
-            outcome.abandoned.map(|a| a.kind),
+            outcome.abandoned.as_ref().map(|a| a.kind),
             Some(AbandonedKind::NoFinalResponse)
         );
     }
 
     #[test]
     fn un_solo_desafio_401_no_es_un_bucle() {
-        let t0 = Local::now();
-        let mut ack_req = request(t0 + Duration::milliseconds(600), "INVITE", 1);
+        let t0 = Timestamp::now();
+        let mut ack_req = request(t0 + SignedDuration::from_millis(600), "INVITE", 1);
         ack_req.has_auth = true;
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            response(t0 + Duration::milliseconds(200), "401 Unauthorized", 401, "INVITE", 1),
+            response(t0 + SignedDuration::from_millis(200), "401 Unauthorized", 401, "INVITE", 1),
             ack_req,
-            response(t0 + Duration::milliseconds(800), "200 OK", 200, "INVITE", 1),
+            response(t0 + SignedDuration::from_millis(800), "200 OK", 200, "INVITE", 1),
         ]);
 
         assert!(outcome.auth_loop.is_none());
@@ -706,18 +745,18 @@ mod tests {
 
     #[test]
     fn credenciales_repetidas_sin_llegar_a_2xx_es_credential_failure() {
-        let t0 = Local::now();
-        let mut retry1 = request(t0 + Duration::milliseconds(200), "INVITE", 2);
+        let t0 = Timestamp::now();
+        let mut retry1 = request(t0 + SignedDuration::from_millis(200), "INVITE", 2);
         retry1.has_auth = true;
-        let mut retry2 = request(t0 + Duration::milliseconds(400), "INVITE", 3);
+        let mut retry2 = request(t0 + SignedDuration::from_millis(400), "INVITE", 3);
         retry2.has_auth = true;
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            response(t0 + Duration::milliseconds(100), "401 Unauthorized", 401, "INVITE", 1),
+            response(t0 + SignedDuration::from_millis(100), "401 Unauthorized", 401, "INVITE", 1),
             retry1,
-            response(t0 + Duration::milliseconds(300), "401 Unauthorized", 401, "INVITE", 2),
+            response(t0 + SignedDuration::from_millis(300), "401 Unauthorized", 401, "INVITE", 2),
             retry2,
-            response(t0 + Duration::milliseconds(500), "401 Unauthorized", 401, "INVITE", 3),
+            response(t0 + SignedDuration::from_millis(500), "401 Unauthorized", 401, "INVITE", 3),
         ]);
 
         assert_eq!(
@@ -728,12 +767,12 @@ mod tests {
 
     #[test]
     fn un_proxy_que_descarta_authorization_es_silent_drop() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "REGISTER", 1),
-            response(t0 + Duration::milliseconds(100), "401 Unauthorized", 401, "REGISTER", 1),
-            request(t0 + Duration::milliseconds(200), "REGISTER", 2),
-            response(t0 + Duration::milliseconds(300), "401 Unauthorized", 401, "REGISTER", 2),
+            response(t0 + SignedDuration::from_millis(100), "401 Unauthorized", 401, "REGISTER", 1),
+            request(t0 + SignedDuration::from_millis(200), "REGISTER", 2),
+            response(t0 + SignedDuration::from_millis(300), "401 Unauthorized", 401, "REGISTER", 2),
         ]);
 
         assert_eq!(
@@ -744,11 +783,11 @@ mod tests {
 
     #[test]
     fn un_200_sin_ack_y_retransmitido_dispara_ack_missing() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            response(t0 + Duration::seconds(1), "200 OK", 200, "INVITE", 1),
-            response(t0 + Duration::seconds(5), "200 OK", 200, "INVITE", 1),
+            response(t0 + SignedDuration::from_secs(1), "200 OK", 200, "INVITE", 1),
+            response(t0 + SignedDuration::from_secs(5), "200 OK", 200, "INVITE", 1),
         ]);
 
         let am = outcome.ack_missing.expect("debe detectar el ACK ausente");
@@ -757,11 +796,11 @@ mod tests {
 
     #[test]
     fn un_ack_presente_no_dispara_nada() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            response(t0 + Duration::seconds(1), "200 OK", 200, "INVITE", 1),
-            request(t0 + Duration::seconds(1) + Duration::milliseconds(50), "ACK", 1),
+            response(t0 + SignedDuration::from_secs(1), "200 OK", 200, "INVITE", 1),
+            request(t0 + SignedDuration::from_secs(1) + SignedDuration::from_millis(50), "ACK", 1),
         ]);
 
         assert!(outcome.ack_missing.is_none());
@@ -769,10 +808,10 @@ mod tests {
 
     #[test]
     fn un_ring_back_tardio_dispara_post_dial_delay() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            response(t0 + Duration::seconds(15), "180 Ringing", 180, "INVITE", 1),
+            response(t0 + SignedDuration::from_secs(15), "180 Ringing", 180, "INVITE", 1),
         ]);
 
         let pdd = outcome.post_dial_delay.expect("debe detectar el post-dial delay");
@@ -782,12 +821,12 @@ mod tests {
 
     #[test]
     fn un_ring_back_rapido_no_dispara_nada() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            response(t0 + Duration::seconds(1), "180 Ringing", 180, "INVITE", 1),
-            response(t0 + Duration::seconds(2), "200 OK", 200, "INVITE", 1),
-            request(t0 + Duration::milliseconds(2050), "ACK", 1),
+            response(t0 + SignedDuration::from_secs(1), "180 Ringing", 180, "INVITE", 1),
+            response(t0 + SignedDuration::from_secs(2), "200 OK", 200, "INVITE", 1),
+            request(t0 + SignedDuration::from_millis(2050), "ACK", 1),
         ]);
 
         assert!(outcome.post_dial_delay.is_none());
@@ -795,26 +834,26 @@ mod tests {
 
     #[test]
     fn un_register_rechazado_no_duplica_el_final_failure_generico() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "REGISTER", 1),
-            response(t0 + Duration::seconds(1), "403 Forbidden", 403, "REGISTER", 1),
+            response(t0 + SignedDuration::from_secs(1), "403 Forbidden", 403, "REGISTER", 1),
         ]);
 
         assert!(outcome.final_failure.is_some());
-        let rf = outcome.registration_failure.expect("debe detectar el rechazo");
+        let rf = outcome.registration_failure.clone().expect("debe detectar el rechazo");
         assert_eq!(rf.kind, RegistrationFailureKind::Rejected);
         assert_eq!(rf.code, 403);
-        let issue = outcome.issue.unwrap();
+        let issue = outcome.issue(Lang::Es).unwrap();
         assert_eq!(issue.matches("REGISTER").count(), 1, "no debe repetir el mismo hecho dos veces: {issue}");
     }
 
     #[test]
     fn un_register_con_expiry_acortado_lo_reporta() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let mut req = request(t0, "REGISTER", 1);
         req.contact_value = Some("<sip:1001@10.0.0.5>;expires=3600".to_string());
-        let mut ok = response(t0 + Duration::seconds(1), "200 OK", 200, "REGISTER", 1);
+        let mut ok = response(t0 + SignedDuration::from_secs(1), "200 OK", 200, "REGISTER", 1);
         ok.contact_value = Some("<sip:1001@10.0.0.5>;expires=60".to_string());
         let outcome = analyze_group(vec![req, ok]);
 
@@ -826,42 +865,42 @@ mod tests {
 
     #[test]
     fn un_register_exitoso_sin_acortar_no_reporta_nada() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let mut req = request(t0, "REGISTER", 1);
         req.contact_value = Some("<sip:1001@10.0.0.5>;expires=3600".to_string());
-        let mut ok = response(t0 + Duration::seconds(1), "200 OK", 200, "REGISTER", 1);
+        let mut ok = response(t0 + SignedDuration::from_secs(1), "200 OK", 200, "REGISTER", 1);
         ok.contact_value = Some("<sip:1001@10.0.0.5>;expires=3600".to_string());
         let outcome = analyze_group(vec![req, ok]);
 
         assert!(outcome.registration_failure.is_none());
-        assert!(outcome.issue.is_none());
+        assert!(outcome.issue(Lang::Es).is_none());
     }
 
     #[test]
     fn retransmisiones_reportan_metodo_y_lapso() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "INVITE", 1),
-            request(t0 + Duration::seconds(1), "INVITE", 1),
-            request(t0 + Duration::seconds(3), "INVITE", 1),
-            response(t0 + Duration::seconds(4), "200 OK", 200, "INVITE", 1),
-            request(t0 + Duration::milliseconds(4050), "ACK", 1),
+            request(t0 + SignedDuration::from_secs(1), "INVITE", 1),
+            request(t0 + SignedDuration::from_secs(3), "INVITE", 1),
+            response(t0 + SignedDuration::from_secs(4), "200 OK", 200, "INVITE", 1),
+            request(t0 + SignedDuration::from_millis(4050), "ACK", 1),
         ]);
 
         assert_eq!(outcome.retransmissions, 2);
-        assert!(outcome.issue.unwrap().contains("retransmisiones de INVITE"));
+        assert!(outcome.issue(Lang::Es).unwrap().contains("retransmisiones de INVITE"));
     }
 
     #[test]
     fn una_sola_repeticion_no_llega_al_umbral() {
-        let t0 = Local::now();
+        let t0 = Timestamp::now();
         let outcome = analyze_group(vec![
             request(t0, "OPTIONS", 1),
-            request(t0 + Duration::seconds(1), "OPTIONS", 1),
-            response(t0 + Duration::seconds(2), "200 OK", 200, "OPTIONS", 1),
+            request(t0 + SignedDuration::from_secs(1), "OPTIONS", 1),
+            response(t0 + SignedDuration::from_secs(2), "200 OK", 200, "OPTIONS", 1),
         ]);
 
         assert_eq!(outcome.retransmissions, 1);
-        assert!(outcome.issue.is_none());
+        assert!(outcome.issue(Lang::Es).is_none());
     }
 }

@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::i18n::{self, Key, Lang};
 use crate::sip_capture::capture::promisc_for;
 
 /// Chequeo y remediación de las dependencias del análisis SIP.
@@ -146,42 +147,43 @@ impl DepReport {
     }
 
     /// Chequeos en orden de severidad, para renderizarlos como una lista de LEDs.
-    pub fn checks(&self) -> [(&'static str, &CheckState); 3] {
+    pub fn checks(&self, lang: Lang) -> [(&'static str, &CheckState); 3] {
         [
             ("LIBPCAP RUNTIME", &self.library),
             ("LIBPCAP HEADERS", &self.headers),
-            ("PERMISO DE CAPTURA", &self.permission),
+            (i18n::t(lang, Key::DepCapturePermission), &self.permission),
         ]
     }
 }
 
 /// Corre los tres chequeos contra la interfaz que el usuario eligió.
-pub fn probe(interface: &str) -> DepReport {
+pub fn probe(interface: &str, lang: Lang) -> DepReport {
     let pm = detect_package_manager();
     DepReport {
         package_manager: pm,
-        library: check_library(pm),
-        headers: check_headers(pm),
-        permission: check_permission(interface),
+        library: check_library(pm, lang),
+        headers: check_headers(pm, lang),
+        permission: check_permission(interface, lang),
     }
 }
 
 /// `Device::list` es la prueba real de que `libpcap` está cargada y responde.
-fn check_library(pm: Option<PackageManager>) -> CheckState {
+fn check_library(pm: Option<PackageManager>, lang: Lang) -> CheckState {
     match pcap::Device::list() {
-        Ok(devices) => CheckState::Ok(format!("{} interfaces visibles", devices.len())),
-        Err(e) => missing_pcap(pm, format!("libpcap no responde: {e}")),
+        Ok(devices) => CheckState::Ok(i18n::tf(lang, Key::DepIfacesVisibleTemplate, &[&devices.len()])),
+        Err(e) => missing_pcap(pm, i18n::tf(lang, Key::DepLibNoResponseTemplate, &[&e]), lang),
     }
 }
 
-fn check_headers(pm: Option<PackageManager>) -> CheckState {
+fn check_headers(pm: Option<PackageManager>, lang: Lang) -> CheckState {
+    let t = |key| i18n::t(lang, key).to_string();
     if cfg!(all(target_os = "linux", target_feature = "crt-static")) {
         // Binario de release: libpcap va enlazada estáticamente y no hay nada que
         // recompilar, así que pedir libpcap-dev sería ruido.
-        return CheckState::Ok("no hace falta: libpcap enlazada en el binario".to_string());
+        return CheckState::Ok(t(Key::DepHeadersStatic));
     }
     if pkg_config_has_libpcap() {
-        return CheckState::Ok("pkg-config encuentra libpcap".to_string());
+        return CheckState::Ok(t(Key::DepHeadersPkgConfig));
     }
     const HEADERS: [&str; 3] = [
         "/usr/include/pcap.h",
@@ -189,32 +191,30 @@ fn check_headers(pm: Option<PackageManager>) -> CheckState {
         "/usr/local/include/pcap.h",
     ];
     if HEADERS.iter().any(|p| Path::new(p).exists()) {
-        return CheckState::Ok("pcap.h presente".to_string());
+        return CheckState::Ok(t(Key::DepHeadersPresent));
     }
     if cfg!(target_os = "macos") {
         // En macOS los headers viven dentro del SDK de Xcode, no en /usr/include.
-        return CheckState::Ok("provistos por el SDK del sistema".to_string());
+        return CheckState::Ok(t(Key::DepHeadersSdk));
     }
-    missing_pcap(pm, "faltan los headers de libpcap (pcap.h)".to_string())
+    missing_pcap(pm, t(Key::DepHeadersMissing), lang)
 }
 
-fn missing_pcap(pm: Option<PackageManager>, detail: String) -> CheckState {
+fn missing_pcap(pm: Option<PackageManager>, detail: String, lang: Lang) -> CheckState {
     match pm {
         Some(pm) => CheckState::Missing {
             detail,
             fix: pm.install_command(),
         },
-        None => CheckState::Unknown(format!(
-            "{detail} — instalá libpcap con el gestor de paquetes de tu distro"
-        )),
+        None => CheckState::Unknown(i18n::tf(lang, Key::DepInstallManuallyTemplate, &[&detail])),
     }
 }
 
 /// Abrir la interfaz de verdad es el único chequeo honesto de permisos: contempla
 /// root, capabilities en el binario y permisos sobre `/dev/bpf*` en macOS.
-fn check_permission(interface: &str) -> CheckState {
+fn check_permission(interface: &str, lang: Lang) -> CheckState {
     if interface.is_empty() {
-        return CheckState::Unknown("todavía no elegiste interfaz".to_string());
+        return CheckState::Unknown(i18n::t(lang, Key::DepNoInterface).to_string());
     }
 
     // Mismas opciones que la captura real: si no, el chequeo da un falso rojo.
@@ -222,12 +222,12 @@ fn check_permission(interface: &str) -> CheckState {
         .and_then(|c| c.promisc(promisc_for(interface)).open());
 
     match opened {
-        Ok(_) => CheckState::Ok(format!("se puede capturar en {interface}")),
-        Err(e) if is_root() => CheckState::Unknown(format!(
-            "corriendo como root pero {interface} no abre: {e}"
-        )),
+        Ok(_) => CheckState::Ok(i18n::tf(lang, Key::DepCanCaptureTemplate, &[&interface])),
+        Err(e) if is_root() => {
+            CheckState::Unknown(i18n::tf(lang, Key::DepRootNoOpenTemplate, &[&interface, &e]))
+        }
         Err(e) => CheckState::Missing {
-            detail: format!("{interface} no abre: {e}"),
+            detail: i18n::tf(lang, Key::DepNoOpenTemplate, &[&interface, &e]),
             fix: grant_command(),
         },
     }
@@ -287,12 +287,12 @@ pub struct Interface {
 impl Interface {
     /// IPs para mostrar al lado del nombre: sin esto elegir entre `eth0`, `ens18`
     /// y `docker0` es adivinar.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, lang: Lang) -> String {
         if self.name == "any" {
-            return "todas las interfaces".to_string();
+            return i18n::t(lang, Key::IfaceAll).to_string();
         }
         if self.ips.is_empty() {
-            return "sin dirección".to_string();
+            return i18n::t(lang, Key::IfaceNoAddress).to_string();
         }
         self.ips
             .iter()
@@ -420,18 +420,18 @@ mod tests {
     #[test]
     fn any_se_resume_como_todas_las_interfaces() {
         let any = iface("any", None);
-        assert_eq!(any.summary(), "todas las interfaces");
+        assert_eq!(any.summary(Lang::Es), "todas las interfaces");
     }
 
     #[test]
     fn interfaz_sin_ip_se_resume_como_sin_direccion() {
-        assert_eq!(iface("docker0", None).summary(), "sin dirección");
+        assert_eq!(iface("docker0", None).summary(Lang::Es), "sin dirección");
     }
 
     #[test]
     fn interfaz_con_ip_resume_la_direccion() {
         assert_eq!(
-            iface("eth0", Some("10.0.0.5")).summary(),
+            iface("eth0", Some("10.0.0.5")).summary(Lang::Es),
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)).to_string()
         );
     }

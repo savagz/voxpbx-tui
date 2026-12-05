@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::i18n::{self, Key};
 use crate::theme::glyph;
 use crate::ui::tabs::Tab;
 
@@ -63,7 +64,7 @@ fn render_button(frame: &mut Frame, area: Rect, tab: Tab, app: &App) {
 
     let line = Line::from(vec![
         Span::styled(format!(" {glyph} "), theme.style_for_color(led_color)),
-        Span::styled(tab.title().to_uppercase(), label_style),
+        Span::styled(tab.title(app.lang()).to_uppercase(), label_style),
     ]);
 
     frame.render_widget(Paragraph::new(line).block(block), area);
@@ -81,7 +82,7 @@ fn render_legend(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(" [C] ", theme.plate_style(theme.accent_primary)),
-            Span::styled(" CONFIGURAR", theme.label_style()),
+            Span::styled(i18n::t(app.lang(), Key::SidebarConfigure), theme.label_style()),
         ]),
         Line::from(Span::styled("     ASTERISK / SIP", theme.label_style())),
     ];

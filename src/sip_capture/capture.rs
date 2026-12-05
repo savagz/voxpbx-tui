@@ -1,14 +1,14 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use color_eyre::eyre::{Result, eyre};
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
 use crate::config::CaptureConfig;
 use crate::event::AppEvent;
+use crate::i18n::Lang;
 
-use super::CaptureStatus;
+use super::{CaptureError, CaptureStatus};
 use super::link::LinkType;
 use super::parser;
 
@@ -34,8 +34,8 @@ pub fn spawn(mut config_rx: watch::Receiver<CaptureConfig>, app_tx: mpsc::Sender
             if config.enabled
                 && let Err(e) = run_capture(&config, &app_tx, &config_rx)
             {
-                warn!("captura SIP deshabilitada: {e}");
-                let _ = app_tx.blocking_send(AppEvent::SipCaptureError(e.to_string()));
+                warn!("captura SIP deshabilitada: {}", e.localized(Lang::Es));
+                let _ = app_tx.blocking_send(AppEvent::SipCaptureError(e));
             }
 
             // Sin captura activa (deshabilitada o caída): esperar a que el panel
@@ -63,7 +63,7 @@ fn run_capture(
     config: &CaptureConfig,
     app_tx: &mpsc::Sender<AppEvent>,
     config_rx: &watch::Receiver<CaptureConfig>,
-) -> Result<()> {
+) -> Result<(), CaptureError> {
     let mut cap = pcap::Capture::from_device(config.interface.as_str())?
         .promisc(promisc_for(&config.interface))
         .snaplen(65535)
@@ -77,16 +77,10 @@ fn run_capture(
     // capture y el loopback una cabecera BSD. Sin resolverla acá, el parser
     // descarta en silencio todos los paquetes y la pestaña queda vacía.
     let datalink = cap.get_datalink();
-    let link = LinkType::from_raw(datalink.0).ok_or_else(|| {
-        eyre!(
-            "capa de enlace no soportada en {} (DLT {}{}). Elegí otra interfaz.",
-            config.interface,
-            datalink.0,
-            datalink
-                .get_name()
-                .map(|n| format!(", {n}"))
-                .unwrap_or_default()
-        )
+    let link = LinkType::from_raw(datalink.0).ok_or_else(|| CaptureError::UnsupportedLink {
+        interface: config.interface.clone(),
+        dlt: datalink.0,
+        name: datalink.get_name().ok(),
     })?;
 
     let mut status = CaptureStatus {

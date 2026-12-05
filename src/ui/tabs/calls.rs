@@ -5,23 +5,29 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::i18n::{self, Key};
 use crate::ui::widgets::panel;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
+    let lang = app.lang();
     let accent = theme.tab_accent(1);
 
-    let block = panel::block(theme, "llamadas activas", accent, false).title_bottom(
-        panel::readout(theme, &format!("{} canales", app.channels.len()), accent),
+    let block = panel::block(theme, i18n::t(lang, Key::CallsTitle), accent, false).title_bottom(
+        panel::readout(
+            theme,
+            &i18n::tf(lang, Key::CallsChannelsTemplate, &[&app.channels.len()]),
+            accent,
+        ),
     );
 
     let header = Row::new([
-        "CANAL",
-        "ESTADO",
+        i18n::t(lang, Key::ColChannel),
+        i18n::t(lang, Key::ColState),
         "CALLERID",
-        "CONTEXTO",
+        i18n::t(lang, Key::ColContext),
         "EXTEN",
-        "DURACIÓN",
+        i18n::t(lang, Key::ColDuration),
     ])
     .style(theme.table_header_style());
 

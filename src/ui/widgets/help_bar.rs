@@ -1,13 +1,32 @@
 use ratatui::{
     Frame,
     layout::Rect,
+    style::Color,
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap},
 };
 
 use crate::app::App;
+use crate::i18n::{self, Key};
 use crate::theme::{Status, Theme};
 use crate::ui::tabs::Tab;
+
+/// Filas y columnas que ocupa el marco (borde + margen interior horizontal):
+/// `height_for` y `render` tienen que descontar lo mismo para no cortar atajos.
+const FRAME_ROWS: u16 = 2;
+const FRAME_COLS: u16 = 4;
+
+/// Marco de la barra: mismo borde que los paneles del tablero, para que no
+/// quede pegada al recuadro principal, con un espacio de margen a cada lado.
+/// Con un aviso activo el borde toma el color de su estado.
+fn frame_block<'a>(theme: &Theme, border: Color) -> Block<'a> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(theme.style_for_color(border))
+        .padding(Padding::horizontal(1))
+        .style(theme.base_style())
+}
 
 /// Barra inferior: teclas grabadas como capuchones de tecla. Si hay un aviso
 /// reciente (config guardada, error), ocupa la barra hasta la próxima tecla.
@@ -16,59 +35,96 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     if let Some((message, status)) = &app.toast {
         let line = Line::from(vec![
-            Span::styled(" AVISO ", theme.plate_style(theme.color_for(*status))),
+            Span::styled(
+                i18n::t(app.lang(), Key::HbNotice),
+                theme.plate_style(theme.color_for(*status)),
+            ),
             Span::styled(format!(" {message}"), theme.style_for(*status)),
         ]);
-        frame.render_widget(Paragraph::new(line).style(theme.base_style()), area);
+        let block = frame_block(theme, theme.color_for(*status));
+        frame.render_widget(Paragraph::new(line).block(block), area);
         return;
     }
 
+    let spans = build_spans(app);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans))
+            .wrap(Wrap { trim: true })
+            .block(frame_block(theme, theme.border)),
+        area,
+    );
+}
+
+/// Alto que necesita la barra para el ancho dado, marco incluido: los atajos
+/// se reparten en hasta tres líneas antes de que el wrap empiece a cortarlos.
+/// Contar caracteres basta como ancho porque el texto es ASCII salvo un
+/// puñado de flechas y símbolos de una sola columna.
+pub fn height_for(app: &App, width: u16) -> u16 {
+    if app.toast.is_some() {
+        return 1 + FRAME_ROWS;
+    }
+    let spans = build_spans(app);
+    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let usable = width.saturating_sub(FRAME_COLS).max(1) as usize;
+    let lines = total.saturating_add(usable - 1) / usable;
+    (lines.max(1) as u16).min(3) + FRAME_ROWS
+}
+
+fn build_spans(app: &App) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let lang = app.lang();
+    let label = |key: Key| label(theme, i18n::t(lang, key));
+
     let mut spans = vec![
         key(theme, "TAB", theme.accent_secondary),
-        label(theme, "vista"),
+        label(Key::HbView),
         key(theme, "↑↓", theme.accent_secondary),
-        label(theme, "navegar"),
+        label(Key::HbNavigate),
         key(theme, "F", theme.accent_secondary),
-        label(theme, "extensión"),
+        label(Key::HbExtension),
         key(theme, "S", theme.ok),
-        label(theme, "captura"),
+        label(Key::HbCapture),
         key(theme, "G", theme.accent_secondary),
-        label(theme, "seguir"),
+        label(Key::HbFollow),
         key(theme, "C", theme.accent_primary),
-        label(theme, "config"),
+        label(Key::HbConfig),
         key(theme, "Q", theme.error),
-        label(theme, "salir"),
+        label(Key::HbQuit),
     ];
 
     if app.active_tab == Tab::SipTrace {
         if app.sip_call_flow.is_some() {
             spans.push(key(theme, "ESC", theme.accent_secondary));
-            spans.push(label(theme, "volver"));
+            spans.push(label(Key::HbBack));
         } else {
             spans.push(key(theme, "↵", theme.accent_secondary));
-            spans.push(label(theme, "secuencia"));
+            spans.push(label(Key::HbSequence));
         }
         spans.push(key(theme, "L", theme.warning));
-        spans.push(label(theme, "limpiar"));
+        spans.push(label(Key::HbClear));
     }
 
     if app.sip_trace_active {
+        let recording = i18n::t(lang, Key::HbRecording).replace(' ', &NBSP.to_string());
         spans.push(Span::styled(
-            " ● GRABANDO",
+            format!("{NBSP}{recording}"),
             theme.style_for(Status::Error),
         ));
     }
 
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(theme.base_style()),
-        area,
-    );
+    spans
 }
 
-fn key<'a>(theme: &Theme, text: &str, color: ratatui::style::Color) -> Span<'a> {
-    Span::styled(format!(" {text} "), theme.plate_style(color))
+/// Espacio de no corte: el wrap de ratatui no parte líneas ahí, así cada
+/// atajo (capuchón + acción, aunque la acción tenga varias palabras) queda
+/// entero en una línea y sólo se corta entre atajos.
+const NBSP: char = '\u{a0}';
+
+fn key(theme: &Theme, text: &str, color: Color) -> Span<'static> {
+    Span::styled(format!(" {text}{NBSP}"), theme.plate_style(color))
 }
 
-fn label<'a>(theme: &Theme, text: &str) -> Span<'a> {
-    Span::styled(format!(" {text}   "), theme.label_style())
+fn label(theme: &Theme, text: &str) -> Span<'static> {
+    let glued = text.replace(' ', &NBSP.to_string());
+    Span::styled(format!("{NBSP}{glued}   "), theme.label_style())
 }

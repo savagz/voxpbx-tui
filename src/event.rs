@@ -1,7 +1,7 @@
 use crossterm::event::KeyEvent;
 
 use crate::ami::{Channel, ConnState, CoreStatus, Peer, Queue};
-use crate::sip_capture::CaptureStatus;
+use crate::sip_capture::{CaptureError, CaptureStatus};
 use crate::sip_capture::packet::SipPacketRecord;
 use crate::sysmon::snapshot::HostSnapshot;
 
@@ -24,7 +24,7 @@ pub enum AppEvent {
     /// Un mensaje SIP capturado. Va en `Box` porque es la variante más pesada del
     /// enum y la que más circula: sin eso, cada evento del canal paga su tamaño.
     SipPacket(Box<SipPacketRecord>),
-    SipCaptureError(String),
+    SipCaptureError(CaptureError),
     /// Latido del hilo de captura: interfaz, capa de enlace y contadores. El
     /// primero de cada sesión de captura además limpia el error anterior.
     SipCaptureStatus(CaptureStatus),

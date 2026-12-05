@@ -2,6 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::config::{AmiConfig, CaptureConfig, Config, SECRET_ENV, UiConfig};
 use crate::deps::{self, DepReport, Interface};
+use crate::i18n::{self, Key, Lang};
 
 /// Panel de configuración: se usa igual en el primer arranque (pantalla completa,
 /// sin config previa) y como overlay para editar la conexión con la TUI ya andando.
@@ -20,10 +21,11 @@ pub enum Field {
     Interface,
     Ports,
     Enabled,
+    Language,
 }
 
 impl Field {
-    pub const ALL: [Field; 7] = [
+    pub const ALL: [Field; 8] = [
         Field::Host,
         Field::Port,
         Field::User,
@@ -31,30 +33,35 @@ impl Field {
         Field::Interface,
         Field::Ports,
         Field::Enabled,
+        Field::Language,
     ];
 
-    pub fn label(&self) -> &'static str {
-        match self {
-            Field::Host => "HOST ASTERISK",
-            Field::Port => "PUERTO AMI",
-            Field::User => "USUARIO AMI",
-            Field::Secret => "CONTRASEÑA AMI",
-            Field::Interface => "INTERFAZ DE CAPTURA",
-            Field::Ports => "PUERTOS SIP",
-            Field::Enabled => "ANÁLISIS SIP",
-        }
+    pub fn label(&self, lang: Lang) -> &'static str {
+        let key = match self {
+            Field::Host => Key::FieldHost,
+            Field::Port => Key::FieldPort,
+            Field::User => Key::FieldUser,
+            Field::Secret => Key::FieldSecret,
+            Field::Interface => Key::FieldInterface,
+            Field::Ports => Key::FieldPorts,
+            Field::Enabled => Key::FieldEnabled,
+            Field::Language => Key::FieldLanguage,
+        };
+        i18n::t(lang, key)
     }
 
-    pub fn hint(&self) -> &'static str {
-        match self {
-            Field::Host => "IP o nombre del servidor Asterisk (manager.conf)",
-            Field::Port => "puerto del Asterisk Manager Interface (5038 por defecto)",
-            Field::User => "usuario de manager.conf con permisos de lectura",
-            Field::Secret => "se guarda con permisos 0600; la variable de entorno la pisa",
-            Field::Interface => "←/→ cicla las interfaces detectadas; elegí aquella por la que pasa el SIP",
-            Field::Ports => "lista separada por comas, ej. 5060,5061",
-            Field::Enabled => "ESPACIO activa o desactiva la captura de paquetes SIP",
-        }
+    pub fn hint(&self, lang: Lang) -> &'static str {
+        let key = match self {
+            Field::Host => Key::HintHost,
+            Field::Port => Key::HintPort,
+            Field::User => Key::HintUser,
+            Field::Secret => Key::HintSecret,
+            Field::Interface => Key::HintInterface,
+            Field::Ports => Key::HintPorts,
+            Field::Enabled => Key::HintEnabled,
+            Field::Language => Key::HintLanguage,
+        };
+        i18n::t(lang, key)
     }
 }
 
@@ -93,6 +100,9 @@ pub struct SetupForm {
     pub interface: String,
     pub ports: String,
     pub enabled: bool,
+    /// Idioma elegido en el panel. El panel mismo ya se dibuja en este idioma
+    /// para previsualizarlo; el resto de la TUI cambia recién al guardar.
+    pub language: Lang,
     pub secret_visible: bool,
     pub interfaces: Vec<Interface>,
     pub deps: DepReport,
@@ -101,6 +111,9 @@ pub struct SetupForm {
     pub notice: Option<String>,
     /// El secret vino de `VOXPBX_AMI_SECRET`: no se pide ni se guarda en disco.
     pub secret_from_env: bool,
+    /// Resto de la sección `[ui]` (intervalos de refresco): el panel no la
+    /// edita, pero guardar no debe pisarla con los valores por defecto.
+    ui: UiConfig,
 }
 
 impl SetupForm {
@@ -122,13 +135,15 @@ impl SetupForm {
             interface: interface.clone(),
             ports: join_ports(&config.capture.sip_ports),
             enabled: config.capture.enabled,
+            language: config.ui.language,
             secret_visible: false,
             interfaces,
-            deps: deps::probe(&interface),
+            deps: deps::probe(&interface, config.ui.language),
             probe: ProbeState::Idle,
             error: None,
             notice: None,
             secret_from_env: std::env::var(SECRET_ENV).is_ok_and(|v| !v.is_empty()),
+            ui: config.ui.clone(),
         }
     }
 
@@ -144,7 +159,11 @@ impl SetupForm {
             Field::Secret => self.masked_secret(),
             Field::Interface => self.interface.clone(),
             Field::Ports => self.ports.clone(),
-            Field::Enabled => if self.enabled { "ACTIVO" } else { "DETENIDO" }.to_string(),
+            Field::Enabled => {
+                let key = if self.enabled { Key::SetupEnabledOn } else { Key::SetupEnabledOff };
+                i18n::t(self.language, key).to_string()
+            }
+            Field::Language => self.language.label().to_string(),
         }
     }
 
@@ -166,7 +185,7 @@ impl SetupForm {
             Field::Secret => (!self.secret_from_env).then_some(&mut self.secret),
             Field::Interface => Some(&mut self.interface),
             Field::Ports => Some(&mut self.ports),
-            Field::Enabled => None,
+            Field::Enabled | Field::Language => None,
         }
     }
 
@@ -183,6 +202,9 @@ impl SetupForm {
             KeyCode::Enter => return self.build_config(),
             KeyCode::Tab | KeyCode::Down => self.move_focus(1),
             KeyCode::BackTab | KeyCode::Up => self.move_focus(-1),
+            KeyCode::Left | KeyCode::Right if self.field() == Field::Language => {
+                self.toggle_language();
+            }
             KeyCode::Left => self.cycle_interface(-1),
             KeyCode::Right => self.cycle_interface(1),
             KeyCode::Backspace => {
@@ -215,6 +237,15 @@ impl SetupForm {
     fn move_focus(&mut self, delta: isize) {
         let len = Field::ALL.len() as isize;
         self.focus = ((self.focus as isize + delta + len) % len) as usize;
+    }
+
+    /// Cambia el idioma del panel y rehace los chequeos para que su detalle
+    /// también salga en el idioma nuevo (es texto ya armado por `deps`).
+    fn toggle_language(&mut self) {
+        self.language = self.language.toggle();
+        self.deps = deps::probe(&self.interface, self.language);
+        self.error = None;
+        self.notice = None;
     }
 
     fn cycle_interface(&mut self, delta: isize) {
@@ -251,39 +282,36 @@ impl SetupForm {
     fn run_first_fix(&mut self) -> SetupOutcome {
         match self
             .deps
-            .checks()
+            .checks(self.language)
             .iter()
             .find_map(|(_, state)| state.fix())
         {
             Some(fix) => SetupOutcome::RunFix(fix.to_vec()),
             None => {
-                self.notice = Some("No hay nada que instalar: los chequeos están en verde.".into());
+                self.notice = Some(i18n::t(self.language, Key::SetupNothingToInstall).into());
                 SetupOutcome::None
             }
         }
     }
 
     fn ami_config(&self) -> Result<AmiConfig, String> {
+        let lang = self.language;
         let host = self.host.trim();
         if host.is_empty() {
-            return Err("El host de Asterisk no puede quedar vacío.".into());
+            return Err(i18n::t(lang, Key::SetupErrHostEmpty).into());
         }
-        let port: u16 = self
-            .port
-            .trim()
-            .parse()
-            .map_err(|_| format!("Puerto AMI inválido: '{}'.", self.port.trim()))?;
+        let port: u16 = self.port.trim().parse().map_err(|_| {
+            i18n::tf(lang, Key::SetupErrPortInvalidTemplate, &[&self.port.trim()])
+        })?;
         if port == 0 {
-            return Err("El puerto AMI no puede ser 0.".into());
+            return Err(i18n::t(lang, Key::SetupErrPortZero).into());
         }
         let username = self.user.trim();
         if username.is_empty() {
-            return Err("El usuario de AMI no puede quedar vacío.".into());
+            return Err(i18n::t(lang, Key::SetupErrUserEmpty).into());
         }
         if self.secret.is_empty() && !self.secret_from_env {
-            return Err(format!(
-                "Falta la contraseña de AMI (o exportá {SECRET_ENV})."
-            ));
+            return Err(i18n::tf(lang, Key::SetupErrSecretMissingTemplate, &[&SECRET_ENV]));
         }
 
         Ok(AmiConfig {
@@ -303,7 +331,7 @@ impl SetupForm {
             }
         };
 
-        let sip_ports = match parse_ports(&self.ports) {
+        let sip_ports = match parse_ports(&self.ports, self.language) {
             Ok(ports) => ports,
             Err(e) => {
                 self.error = Some(e);
@@ -312,8 +340,7 @@ impl SetupForm {
         };
 
         if self.enabled && self.interface.trim().is_empty() {
-            self.error =
-                Some("Elegí una interfaz de captura o desactivá el análisis SIP.".to_string());
+            self.error = Some(i18n::t(self.language, Key::SetupErrNoInterface).to_string());
             return SetupOutcome::None;
         }
 
@@ -324,14 +351,17 @@ impl SetupForm {
                 sip_ports,
                 enabled: self.enabled,
             },
-            ui: UiConfig::default(),
+            ui: UiConfig {
+                language: self.language,
+                ..self.ui.clone()
+            },
         }))
     }
 
     /// Re-corre los chequeos contra la interfaz elegida ahora mismo.
     pub fn recheck(&mut self) {
-        self.deps = deps::probe(&self.interface);
-        self.notice = Some("Chequeos de dependencias actualizados.".to_string());
+        self.deps = deps::probe(&self.interface, self.language);
+        self.notice = Some(i18n::t(self.language, Key::SetupChecksUpdated).to_string());
     }
 
     /// IPs de la interfaz elegida, para mostrarlas junto al nombre.
@@ -355,20 +385,20 @@ fn join_ports(ports: &[u16]) -> String {
         .join(",")
 }
 
-fn parse_ports(raw: &str) -> Result<Vec<u16>, String> {
+fn parse_ports(raw: &str, lang: Lang) -> Result<Vec<u16>, String> {
     let ports: Result<Vec<u16>, String> = raw
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| {
             s.parse::<u16>()
-                .map_err(|_| format!("Puerto SIP inválido: '{s}'."))
+                .map_err(|_| i18n::tf(lang, Key::SetupErrSipPortInvalidTemplate, &[&s]))
         })
         .collect();
 
     let ports = ports?;
     if ports.is_empty() {
-        return Err("Indicá al menos un puerto SIP (ej. 5060).".to_string());
+        return Err(i18n::t(lang, Key::SetupErrNoSipPorts).to_string());
     }
     Ok(ports)
 }
@@ -379,12 +409,50 @@ mod tests {
 
     #[test]
     fn parsea_lista_de_puertos_con_espacios() {
-        assert_eq!(parse_ports(" 5060 , 5061 ").unwrap(), vec![5060, 5061]);
+        assert_eq!(parse_ports(" 5060 , 5061 ", Lang::Es).unwrap(), vec![5060, 5061]);
     }
 
     #[test]
     fn rechaza_lista_vacia_y_puerto_invalido() {
-        assert!(parse_ports("  ").is_err());
-        assert!(parse_ports("5060,abc").is_err());
+        assert!(parse_ports("  ", Lang::Es).is_err());
+        assert!(parse_ports("5060,abc", Lang::Es).is_err());
+    }
+
+    fn press(form: &mut SetupForm, code: KeyCode) -> SetupOutcome {
+        form.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn filled_form() -> SetupForm {
+        let mut config = Config::default();
+        config.ami.username = "admin".into();
+        config.ami.secret = "secreto".into();
+        config.ui.refresh_peers_secs = 42;
+        SetupForm::new(SetupMode::Edit, &config)
+    }
+
+    #[test]
+    fn el_campo_idioma_se_alterna_con_las_flechas_y_viaja_al_guardar() {
+        let mut form = filled_form();
+        form.focus = Field::ALL.iter().position(|f| *f == Field::Language).unwrap();
+
+        press(&mut form, KeyCode::Right);
+        assert_eq!(form.language, Lang::En);
+        assert_eq!(form.value_of(Field::Language), "EN");
+
+        let SetupOutcome::Save(config) = press(&mut form, KeyCode::Enter) else {
+            panic!("ENTER con datos válidos debe guardar");
+        };
+        assert_eq!(config.ui.language, Lang::En);
+        assert_eq!(config.ui.refresh_peers_secs, 42, "no debe pisar el resto de [ui]");
+    }
+
+    #[test]
+    fn los_errores_de_validacion_salen_en_el_idioma_del_panel() {
+        let mut form = filled_form();
+        form.language = Lang::En;
+        form.host.clear();
+
+        press(&mut form, KeyCode::Enter);
+        assert_eq!(form.error.as_deref(), Some("The Asterisk host cannot be empty."));
     }
 }

@@ -11,6 +11,7 @@ use tracing::warn;
 
 use crate::config::{AmiConfig, Config, UiConfig};
 use crate::event::AppEvent;
+use crate::i18n::{self, Key, Lang};
 
 use super::protocol::{self, AmiMessage};
 use super::{Channel, ConnState, CoreStatus, Peer, Queue, Tech};
@@ -106,19 +107,21 @@ pub fn spawn(mut settings_rx: watch::Receiver<AmiSettings>, app_tx: mpsc::Sender
 /// Conecta, hace login y devuelve el banner de AMI. Usado por el botón "probar
 /// conexión" del panel de configuración: valida credenciales sin tocar la sesión
 /// de monitoreo en curso.
-pub async fn probe(config: &AmiConfig) -> Result<String> {
+pub async fn probe(config: &AmiConfig, lang: Lang) -> Result<String> {
     let stream = tokio::time::timeout(
         ACTION_TIMEOUT,
         TcpStream::connect((config.host.as_str(), config.port)),
     )
     .await
-    .map_err(|_| eyre!("timeout conectando a {}:{}", config.host, config.port))??;
+    .map_err(|_| {
+        eyre!(i18n::tf(lang, Key::AmiTimeoutConnectTemplate, &[&config.host, &config.port]))
+    })??;
 
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
 
     let banner = protocol::read_banner(&mut reader).await?;
-    login(&mut write_half, &mut reader, config, &config.secret).await?;
+    login(&mut write_half, &mut reader, config, &config.secret, lang).await?;
 
     let logoff = protocol::encode_action(&[("Action", "Logoff"), ("ActionID", "probe-off")]);
     let _ = write_half.write_all(logoff.as_bytes()).await;
@@ -140,7 +143,7 @@ async fn run_connection(settings: &AmiSettings, app_tx: &mpsc::Sender<AppEvent>)
     let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let (reader_done_tx, mut reader_done_rx) = oneshot::channel::<Result<()>>();
 
-    login(&mut write_half, &mut reader, config, secret).await?;
+    login(&mut write_half, &mut reader, config, secret, ui.language).await?;
 
     let pending_for_reader = pending.clone();
     let app_tx_for_reader = app_tx.clone();
@@ -192,6 +195,7 @@ async fn login(
     reader: &mut BufReader<OwnedReadHalf>,
     config: &AmiConfig,
     secret: &str,
+    lang: Lang,
 ) -> Result<()> {
     let action = protocol::encode_action(&[
         ("Action", "Login"),
@@ -203,14 +207,12 @@ async fn login(
 
     let response = tokio::time::timeout(ACTION_TIMEOUT, protocol::read_message(reader))
         .await
-        .map_err(|_| eyre!("timeout esperando respuesta de Login"))??
-        .ok_or_else(|| eyre!("AMI cerró la conexión durante Login"))?;
+        .map_err(|_| eyre!(i18n::t(lang, Key::AmiLoginTimeout)))??
+        .ok_or_else(|| eyre!(i18n::t(lang, Key::AmiClosedDuringLogin)))?;
 
     if response.get("Response").map(String::as_str) != Some("Success") {
-        return Err(eyre!(
-            "login AMI rechazado: {}",
-            response.get("Message").cloned().unwrap_or_default()
-        ));
+        let message = response.get("Message").cloned().unwrap_or_default();
+        return Err(eyre!(i18n::tf(lang, Key::AmiLoginRejectedTemplate, &[&message])));
     }
 
     Ok(())

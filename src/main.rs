@@ -1,8 +1,10 @@
 mod ami;
 mod app;
+mod clock;
 mod config;
 mod deps;
 mod event;
+mod i18n;
 mod keys;
 mod logging;
 mod setup;
@@ -19,6 +21,7 @@ use config::{AmiConfig, Config};
 use crossterm::event::{Event, EventStream};
 use event::AppEvent;
 use futures_util::StreamExt;
+use i18n::{Key, Lang};
 use setup::{SetupForm, SetupMode, SetupOutcome};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -81,7 +84,7 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         Ok(config) => (config, None),
         Err(e) => {
             warn!("config ilegible: {e}");
-            (None, Some(format!("Config existente ilegible: {e}")))
+            (None, Some(i18n::tf(Lang::default(), Key::ConfigUnreadableTemplate, &[&e])))
         }
     };
 
@@ -141,13 +144,16 @@ async fn first_run(
                 SetupOutcome::None => {}
                 SetupOutcome::Cancel => return Ok(None),
                 SetupOutcome::Recheck => form.recheck(),
-                SetupOutcome::TestConnection(ami) => spawn_probe(*ami, tx.clone()),
+                SetupOutcome::TestConnection(ami) => spawn_probe(*ami, form.language, tx.clone()),
                 SetupOutcome::RunFix(command) => {
                     run_fix(terminal, &command, &mut form, input)
                 }
                 SetupOutcome::Save(config) => match config.save() {
                     Ok(_) => return Ok(Some(*config)),
-                    Err(e) => form.error = Some(format!("No se pudo guardar: {e}")),
+                    Err(e) => {
+                        form.error =
+                            Some(i18n::tf(form.language, Key::ConfigSaveFailedTemplate, &[&e]))
+                    }
                 },
             },
             AppEvent::AmiProbeResult(result) => form.on_probe_result(result),
@@ -192,7 +198,7 @@ async fn run_app(
 
         if let Some(pending) = app.take_pending() {
             match pending {
-                PendingAction::TestConnection(ami) => spawn_probe(*ami, tx.clone()),
+                PendingAction::TestConnection(ami, lang) => spawn_probe(*ami, lang, tx.clone()),
                 PendingAction::RunFix(command) => {
                     if let Some(form) = app.setup.as_mut() {
                         run_fix(terminal, &command, form, &mut input);
@@ -210,9 +216,9 @@ async fn run_app(
     Ok(())
 }
 
-fn spawn_probe(ami: AmiConfig, tx: mpsc::Sender<AppEvent>) {
+fn spawn_probe(ami: AmiConfig, lang: Lang, tx: mpsc::Sender<AppEvent>) {
     tokio::spawn(async move {
-        let result = ami::client::probe(&ami).await.map_err(|e| e.to_string());
+        let result = ami::client::probe(&ami, lang).await.map_err(|e| e.to_string());
         let _ = tx.send(AppEvent::AmiProbeResult(result)).await;
     });
 }
@@ -232,7 +238,8 @@ fn run_fix(
     println!("\n>> {}\n", deps::command_line(command));
     let outcome = deps::run_fix(command);
 
-    println!("\n-- ENTER para volver al panel --");
+    let lang = form.language;
+    println!("\n{}", i18n::t(lang, Key::FixReturnPrompt));
     let mut discard = String::new();
     let _ = std::io::stdin().read_line(&mut discard);
 
@@ -240,9 +247,9 @@ fn run_fix(
     input.start();
 
     form.notice = Some(match outcome {
-        Ok(true) => "Comando ejecutado correctamente.".to_string(),
-        Ok(false) => "El comando terminó con error (ver la salida arriba).".to_string(),
-        Err(e) => format!("No se pudo ejecutar el comando: {e}"),
+        Ok(true) => i18n::t(lang, Key::FixOk).to_string(),
+        Ok(false) => i18n::t(lang, Key::FixFailed).to_string(),
+        Err(e) => i18n::tf(lang, Key::FixCouldNotRunTemplate, &[&e]),
     });
     form.recheck();
 }

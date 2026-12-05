@@ -1,6 +1,7 @@
 pub mod client;
 pub mod protocol;
 
+use crate::i18n::{self, Key, Lang};
 use crate::theme::Status;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -13,13 +14,14 @@ pub enum ConnState {
 }
 
 impl ConnState {
-    pub fn label(&self) -> &'static str {
-        match self {
-            ConnState::Disconnected => "desconectado",
-            ConnState::Connecting => "conectando…",
-            ConnState::Connected => "conectado",
-            ConnState::LoginFailed => "login rechazado",
-        }
+    pub fn label(&self, lang: Lang) -> &'static str {
+        let key = match self {
+            ConnState::Disconnected => Key::ConnDisconnected,
+            ConnState::Connecting => Key::ConnConnecting,
+            ConnState::Connected => Key::ConnConnected,
+            ConnState::LoginFailed => Key::ConnLoginFailed,
+        };
+        i18n::t(lang, key)
     }
 
     pub fn status(&self) -> Status {

@@ -4,6 +4,8 @@ pub mod overview;
 pub mod queues;
 pub mod sip_trace;
 
+use crate::i18n::{self, Key, Lang};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -23,14 +25,15 @@ impl Tab {
         Tab::SipTrace,
     ];
 
-    pub fn title(&self) -> &'static str {
-        match self {
-            Tab::Overview => "Overview",
-            Tab::Calls => "Calls",
-            Tab::Extensions => "Extensions",
-            Tab::Queues => "Queues",
-            Tab::SipTrace => "SIP Trace",
-        }
+    pub fn title(&self, lang: Lang) -> &'static str {
+        let key = match self {
+            Tab::Overview => Key::TabOverview,
+            Tab::Calls => Key::TabCalls,
+            Tab::Extensions => Key::TabExtensions,
+            Tab::Queues => Key::TabQueues,
+            Tab::SipTrace => Key::TabSipTrace,
+        };
+        i18n::t(lang, key)
     }
 
     pub fn index(&self) -> usize {
