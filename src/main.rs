@@ -13,6 +13,7 @@ mod sysmon;
 mod theme;
 mod ui;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use app::{App, PendingAction, Reload};
@@ -25,7 +26,11 @@ use i18n::{Key, Lang};
 use setup::{SetupForm, SetupMode, SetupOutcome};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tracing::warn;
+use tracing::{error, warn};
+
+/// Hay un comando de `run_fix` usando la terminal. Ahí Ctrl+C llega como SIGINT
+/// a todo el grupo de procesos: debe cancelar ese comando, no cerrar la TUI.
+static FIX_RUNNING: AtomicBool = AtomicBool::new(false);
 
 const USAGE: &str = "voxpbx-tui: TUI para monitorear un servidor Asterisk
 
@@ -67,7 +72,13 @@ async fn main() -> Result<()> {
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal).await;
-    ratatui::restore();
+    // Si la terminal ya se cerró no hay nada que restaurar, y tanto
+    // `ratatui::restore` como el `Drop` de `Terminal` lo avisan con `eprintln!`,
+    // que sin stderr hace panic y termina el proceso con SIGABRT.
+    if let Err(e) = ratatui::try_restore() {
+        warn!("no se pudo restaurar la terminal: {e}");
+        std::mem::forget(terminal);
+    }
     result
 }
 
@@ -233,6 +244,7 @@ fn run_fix(
     input: &mut Input,
 ) {
     input.stop();
+    FIX_RUNNING.store(true, Ordering::SeqCst);
     ratatui::restore();
 
     println!("\n>> {}\n", deps::command_line(command));
@@ -244,6 +256,7 @@ fn run_fix(
     let _ = std::io::stdin().read_line(&mut discard);
 
     *terminal = ratatui::init();
+    FIX_RUNNING.store(false, Ordering::SeqCst);
     input.start();
 
     form.notice = Some(match outcome {
@@ -255,16 +268,35 @@ fn run_fix(
 }
 
 fn spawn_input_task(tx: mpsc::Sender<AppEvent>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut stream = EventStream::new();
-        while let Some(Ok(evt)) = stream.next().await {
-            if let Event::Key(key) = evt
-                && tx.send(AppEvent::Key(key)).await.is_err()
-            {
+    tokio::spawn(forward_input(EventStream::new(), tx))
+}
+
+/// Reenvía las teclas al bucle principal. Si la terminal deja de entregar
+/// eventos (error de lectura o fin del stream) se pide salir: sin teclado la
+/// TUI no se podría cerrar ni con `q`.
+async fn forward_input<S>(mut stream: S, tx: mpsc::Sender<AppEvent>)
+where
+    S: futures_util::Stream<Item = std::io::Result<Event>> + Unpin,
+{
+    loop {
+        match stream.next().await {
+            Some(Ok(Event::Key(key))) => {
+                if tx.send(AppEvent::Key(key)).await.is_err() {
+                    return;
+                }
+            }
+            Some(Ok(_)) => {}
+            Some(Err(e)) => {
+                error!("no se pudo leer el teclado, se cierra la TUI: {e}");
+                break;
+            }
+            None => {
+                warn!("la terminal dejó de enviar eventos, se cierra la TUI");
                 break;
             }
         }
-    })
+    }
+    let _ = tx.send(AppEvent::Shutdown).await;
 }
 
 fn spawn_tick_task(tx: mpsc::Sender<AppEvent>, tick_rate: Duration) {
@@ -279,16 +311,55 @@ fn spawn_tick_task(tx: mpsc::Sender<AppEvent>, tick_rate: Duration) {
     });
 }
 
-/// SIGTERM (systemd stop, `kill`, cierre de sesión) no llega como KeyEvent de
-/// crossterm: sin este handler el proceso muere antes de restaurar la terminal.
+/// SIGTERM (systemd stop, `kill`), SIGHUP (se cerró la terminal) y un SIGINT
+/// enviado con `kill` no llegan como KeyEvent de crossterm: sin este handler el
+/// proceso muere antes de restaurar la terminal.
 fn spawn_signal_task(tx: mpsc::Sender<AppEvent>) {
+    use tokio::signal::unix::{SignalKind, signal};
     tokio::spawn(async move {
-        let mut sigterm =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(s) => s,
-                Err(_) => return,
-            };
-        sigterm.recv().await;
+        let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            return;
+        };
+        loop {
+            tokio::select! {
+                _ = term.recv() => break,
+                _ = hup.recv() => break,
+                _ = int.recv() => {
+                    if !FIX_RUNNING.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+            }
+        }
         let _ = tx.send(AppEvent::Shutdown).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[tokio::test]
+    async fn sin_teclado_se_pide_salir() {
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        let events = vec![
+            Ok(Event::Key(key)),
+            Err(std::io::Error::other("tty")),
+            Ok(Event::Key(key)),
+        ];
+        let (tx, mut rx) = mpsc::channel(8);
+        forward_input(futures_util::stream::iter(events), tx).await;
+        assert!(matches!(rx.recv().await, Some(AppEvent::Key(_))));
+        assert!(matches!(rx.recv().await, Some(AppEvent::Shutdown)));
+        assert!(rx.recv().await.is_none());
+
+        let (tx, mut rx) = mpsc::channel(8);
+        forward_input(futures_util::stream::iter(Vec::<std::io::Result<Event>>::new()), tx).await;
+        assert!(matches!(rx.recv().await, Some(AppEvent::Shutdown)));
+    }
 }

@@ -85,7 +85,26 @@ impl Default for UiConfig {
     }
 }
 
+/// Tope de los intervalos de refresco, en segundos: un valor mayor casi siempre
+/// es un error de tipeo que deja las listas congeladas durante horas.
+const MAX_SECS: u64 = 3600;
+
+/// Mínimo de `tick_rate_ms`: `tokio::time::interval` hace panic con período 0 y
+/// un valor muy bajo redibuja sin parar.
+const MIN_TICK_MS: u64 = 50;
+
 impl Config {
+    /// Acota los valores de un archivo escrito a mano: los segundos a
+    /// `1..=MAX_SECS` y `tick_rate_ms` a un mínimo de `MIN_TICK_MS`.
+    fn sanitized(mut self) -> Self {
+        let clamp = |v: u64| v.clamp(1, MAX_SECS);
+        self.ui.refresh_channels_secs = clamp(self.ui.refresh_channels_secs);
+        self.ui.refresh_peers_secs = clamp(self.ui.refresh_peers_secs);
+        self.ui.refresh_queues_secs = clamp(self.ui.refresh_queues_secs);
+        self.ui.tick_rate_ms = self.ui.tick_rate_ms.max(MIN_TICK_MS);
+        self
+    }
+
     /// `Ok(None)` significa "primer arranque": no hay config en ningún lado y hay
     /// que correr el asistente en vez de fallar.
     ///
@@ -100,7 +119,7 @@ impl Config {
             .wrap_err_with(|| i18n::tf(lang, Key::ConfigErrReadTemplate, &[&path.display()]))?;
         let config: Config = toml::from_str(&raw)
             .wrap_err_with(|| i18n::tf(lang, Key::ConfigErrInvalidTemplate, &[&path.display()]))?;
-        Ok(Some(config))
+        Ok(Some(config.sanitized()))
     }
 
     pub fn save(&self) -> Result<PathBuf> {
@@ -164,4 +183,24 @@ fn restrict_permissions(path: &std::path::Path, lang: Lang) -> Result<()> {
 #[cfg(not(unix))]
 fn restrict_permissions(_path: &std::path::Path, _lang: Lang) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acota_los_intervalos_absurdos_al_cargar() {
+        let mut config = Config::default();
+        config.ui.tick_rate_ms = 0;
+        config.ui.refresh_channels_secs = 0;
+        config.ui.refresh_peers_secs = 21111;
+        config.ui.refresh_queues_secs = 30;
+
+        let ui = config.sanitized().ui;
+        assert_eq!(ui.tick_rate_ms, MIN_TICK_MS);
+        assert_eq!(ui.refresh_channels_secs, 1);
+        assert_eq!(ui.refresh_peers_secs, MAX_SECS);
+        assert_eq!(ui.refresh_queues_secs, 30, "un valor válido no se toca");
+    }
 }

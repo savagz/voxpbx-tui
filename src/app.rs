@@ -47,6 +47,8 @@ pub struct App {
     pub reload: Reload,
     /// Panel de configuración abierto sobre la TUI (`c`).
     pub setup: Option<SetupForm>,
+    /// Ventana de ayuda abierta (`h`): la próxima tecla sólo la cierra.
+    pub help_open: bool,
     pub pending: Option<PendingAction>,
     pub toast: Option<(String, Status)>,
     pub ami_conn_state: ConnState,
@@ -88,6 +90,7 @@ impl App {
             config,
             reload,
             setup: None,
+            help_open: false,
             pending: None,
             toast: None,
             ami_conn_state: ConnState::default(),
@@ -170,6 +173,11 @@ impl App {
             return;
         }
 
+        if self.help_open {
+            self.help_open = false;
+            return;
+        }
+
         self.toast = None;
 
         match keys::action_for(key) {
@@ -177,6 +185,7 @@ impl App {
             Some(AppAction::OpenConfig) => {
                 self.setup = Some(SetupForm::new(SetupMode::Edit, &self.config));
             }
+            Some(AppAction::Help) => self.help_open = true,
             Some(AppAction::NextTab) => self.active_tab = self.active_tab.next(),
             Some(AppAction::PrevTab) => self.active_tab = self.active_tab.prev(),
             Some(AppAction::Up) if self.active_tab == Tab::SipTrace => {
@@ -480,6 +489,17 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn h_abre_la_ayuda_y_la_siguiente_tecla_solo_la_cierra() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.help_open);
+
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.help_open);
+        assert!(!app.should_quit, "la tecla que cierra la ayuda no debe actuar");
     }
 
     #[test]

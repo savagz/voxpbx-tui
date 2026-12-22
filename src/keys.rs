@@ -17,6 +17,8 @@ pub enum AppAction {
     CloseCallFlow,
     /// Abre el panel de configuración de Asterisk sobre la TUI.
     OpenConfig,
+    /// Abre la ventana de ayuda con todos los atajos.
+    Help,
     /// Ir al principio de la lista (deja de seguir el tráfico en vivo).
     Top,
     /// Volver a seguir el último paquete capturado.
@@ -31,6 +33,7 @@ pub fn action_for(key: KeyEvent) -> Option<AppAction> {
         }
         KeyCode::Char('c') => Some(AppAction::OpenConfig),
         KeyCode::F(1) => Some(AppAction::OpenConfig),
+        KeyCode::Char('h' | '?') => Some(AppAction::Help),
         KeyCode::Tab => Some(AppAction::NextTab),
         KeyCode::BackTab => Some(AppAction::PrevTab),
         KeyCode::Up | KeyCode::Char('k') => Some(AppAction::Up),

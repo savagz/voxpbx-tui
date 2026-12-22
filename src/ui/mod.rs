@@ -47,6 +47,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_body(frame, cols[1], app);
     widgets::help_bar::render(frame, rows[3], app);
 
+    if app.help_open {
+        widgets::help::render(frame, frame.area(), app);
+    }
+
     if let Some(form) = &app.setup {
         setup::render_overlay(frame, frame.area(), form, &app.theme);
     }
@@ -111,6 +115,49 @@ mod tests {
         assert!(text.contains("OVERVIEW"), "pestañas en inglés");
         assert!(text.contains("quit"), "barra de atajos en inglés");
         assert!(!text.contains("salir"), "no deben quedar atajos en español");
+    }
+
+    /// Ningún ancho deja afuera el último atajo: el alto de la barra sale del
+    /// wrap real, no de dividir caracteres por columnas.
+    #[test]
+    fn la_barra_muestra_todos_los_atajos_en_cualquier_ancho() {
+        use crate::i18n::Lang;
+        let mut app = app();
+        for (lang, quit, clear, recording) in
+            [(Lang::Es, "salir", "limpiar", "GRABANDO"), (Lang::En, "quit", "clear", "RECORDING")]
+        {
+            app.config.ui.language = lang;
+            for width in 80..=220 {
+                app.active_tab = Tab::Overview;
+                app.sip_trace_active = false;
+                assert!(bar(&app, width).contains(quit), "{quit} a {width} columnas");
+
+                app.active_tab = Tab::SipTrace;
+                assert!(bar(&app, width).contains(clear), "{clear} a {width} columnas");
+
+                app.sip_trace_active = true;
+                assert!(bar(&app, width).contains(recording), "{recording} a {width} columnas");
+            }
+        }
+    }
+
+    /// Dibuja sólo la barra, con el alto que ella misma pide.
+    fn bar(app: &App, width: u16) -> String {
+        let height = widgets::help_bar::height_for(app, width);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| widgets::help_bar::render(frame, frame.area(), app)).unwrap();
+        terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn la_ayuda_entra_completa_en_80x24() {
+        let mut app = app();
+        app.help_open = true;
+        assert!(screen(&app, 80, 24).contains("vaciar la lista"), "última fila");
+        assert!(screen(&app, 80, 24).contains("cualquier tecla cierra"));
+        app.config.ui.language = crate::i18n::Lang::En;
+        assert!(screen(&app, 80, 24).contains("clear the list"));
+        screen(&app, 20, 6);
     }
 
     #[test]

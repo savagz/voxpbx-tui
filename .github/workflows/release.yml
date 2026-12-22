@@ -6,11 +6,15 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Por defecto sólo lectura: el permiso de escritura lo tiene únicamente el job
+# que publica, no el que compila y corre los tests.
 permissions:
-  contents: write
+  contents: read
 
 env:
   TARGET: x86_64-unknown-linux-musl
+  # Toolchain fijo para que un release se pueda reproducir; se sube a mano.
+  RUST_TOOLCHAIN: "1.100.0"
   LIBPCAP_VERSION: 1.10.5
   LIBPCAP_SHA256: 84fa89ac6d303028c1c5b754abff77224f45eca0a94eb1a34ff0aa9ceece3925
 
@@ -18,14 +22,16 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools flex bison libpcap-dev linux-libc-dev
-          rustup toolchain install stable --profile minimal --target "$TARGET"
-          rustup default stable
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+          rustup default "$RUST_TOOLCHAIN"
 
       # El crate pcap enlaza libpcap: para que el binario siga siendo estatico
       # hay que compilarla como .a contra musl.
@@ -81,17 +87,39 @@ jobs:
           ls -l dist
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: voxpbx-tui
           path: |
             dist/*.tar.gz
             dist/*.sha256
 
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      # Firma de la procedencia (Sigstore) y guardado de la attestation.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: voxpbx-tui
+          path: dist
+
+      # Prueba de que el paquete salió de este workflow y este commit:
+      #   gh attestation verify <paquete>.tar.gz --repo savagz/voxpbx-tui
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.sha256 \
             --title "${GITHUB_REF_NAME}" --generate-notes

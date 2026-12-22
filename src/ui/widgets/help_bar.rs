@@ -55,19 +55,31 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// Alto que necesita la barra para el ancho dado, marco incluido: los atajos
-/// se reparten en hasta tres líneas antes de que el wrap empiece a cortarlos.
-/// Contar caracteres basta como ancho porque el texto es ASCII salvo un
-/// puñado de flechas y símbolos de una sola columna.
+/// Alto que necesita la barra para el ancho dado, marco incluido, con un tope
+/// de tres líneas de atajos. Cada atajo son dos spans (capuchón + acción) que
+/// el wrap no separa, así que se acomodan de a uno: dividir el total de
+/// caracteres por el ancho ignoraba el hueco que deja cada salto de línea.
+/// Contar caracteres basta como ancho porque todos ocupan una sola columna.
 pub fn height_for(app: &App, width: u16) -> u16 {
     if app.toast.is_some() {
         return 1 + FRAME_ROWS;
     }
     let spans = build_spans(app);
-    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     let usable = width.saturating_sub(FRAME_COLS).max(1) as usize;
-    let lines = total.saturating_add(usable - 1) / usable;
-    (lines.max(1) as u16).min(3) + FRAME_ROWS
+    let mut lines: u16 = 1;
+    let mut used = 0;
+    for shortcut in spans.chunks(2) {
+        let text: String = shortcut.iter().map(|s| s.content.as_ref()).collect();
+        // Los espacios finales pueden quedar afuera del ancho; el inicial se
+        // recorta al empezar la línea.
+        let needed = text.trim_end_matches(' ').chars().count();
+        if used > 0 && used + needed > usable {
+            lines += 1;
+            used = 0;
+        }
+        used += text.chars().count() - usize::from(used == 0);
+    }
+    lines.min(3) + FRAME_ROWS
 }
 
 fn build_spans(app: &App) -> Vec<Span<'static>> {
@@ -88,6 +100,8 @@ fn build_spans(app: &App) -> Vec<Span<'static>> {
         label(Key::HbFollow),
         key(theme, "C", theme.accent_primary),
         label(Key::HbConfig),
+        key(theme, "H", theme.accent_secondary),
+        label(Key::HbHelp),
         key(theme, "Q", theme.error),
         label(Key::HbQuit),
     ];

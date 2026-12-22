@@ -31,7 +31,8 @@ pub enum AppEvent {
     /// Resultado del botón "probar conexión" del panel de configuración:
     /// `Ok(banner de AMI)` o `Err(motivo del rechazo)`.
     AmiProbeResult(Result<String, String>),
-    /// SIGTERM/SIGINT recibido a nivel de proceso: hay que salir ya para restaurar la terminal.
+    /// Señal de salida (SIGTERM, SIGHUP, SIGINT) o terminal sin teclado: hay que
+    /// salir ya para restaurar la terminal.
     Shutdown,
     /// Evento AMI push sin procesar (nombre del Event: header). Reservado para
     /// actualización incremental (Newchannel/Hangup/...) en una fase posterior.

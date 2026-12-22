@@ -53,6 +53,8 @@ Bajá `voxpbx-tui-<tag>-x86_64-linux.tar.gz` y su `.sha256` desde la [página de
 
 ```sh
 sha256sum -c voxpbx-tui-<tag>-x86_64-linux.tar.gz.sha256
+# Opcional, releases posteriores a v1.1.0: verificar que salió del workflow de este repo.
+gh attestation verify voxpbx-tui-<tag>-x86_64-linux.tar.gz --repo savagz/voxpbx-tui
 tar -xzf voxpbx-tui-<tag>-x86_64-linux.tar.gz
 sudo install -m 0755 voxpbx-tui-<tag>-x86_64-linux/voxpbx-tui /usr/local/bin/
 sudo setcap cap_net_raw,cap_net_admin+eip /usr/local/bin/voxpbx-tui
@@ -62,7 +64,7 @@ sudo setcap cap_net_raw,cap_net_admin+eip /usr/local/bin/voxpbx-tui
 
 1. Subí `version` en `Cargo.toml` y commiteá.
 2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. El workflow `release` de GitHub Actions compila `libpcap` estática contra musl, corre los tests, compila y publica los assets. También se puede lanzar a mano (`workflow_dispatch`) para compilar sin publicar.
+3. El workflow `release` de GitHub Actions compila `libpcap` estática contra musl, corre los tests, compila, firma la procedencia y publica los assets. También se puede lanzar a mano (`workflow_dispatch`) para compilar sin publicar.
 
 ### Línea de comandos
 
@@ -75,7 +77,7 @@ voxpbx-tui [OPCIONES]
 
 ## Requisitos para compilar desde el código
 
-- Rust (instalado vía [rustup](https://rustup.rs)).
+- Rust 1.95 o posterior (instalado vía [rustup](https://rustup.rs)).
 - `libpcap` en el sistema (dependencia de enlace del crate `pcap`). Si falta, el asistente lo detecta y ofrece instalarlo:
   - Debian/Ubuntu: `sudo apt install libpcap-dev`
   - RHEL/CentOS/Fedora: `sudo dnf install libpcap-devel`
@@ -102,7 +104,7 @@ En el primer arranque aparece el asistente:
 | `Enter` | guardar y entrar al tablero |
 | `Esc` | salir sin guardar |
 
-Ya en el tablero: `Tab`/`Shift+Tab` cambia de vista, `↑`/`↓` (o `j`/`k`) navega la lista en SIP Trace, `g`/`Home` va al principio, `G`/`End` vuelve a seguir el tráfico en vivo, `f` cicla el filtro por extensión, `s` inicia/detiene una captura para diagnóstico, **`c` abre la configuración**, `q` o `Ctrl+C` sale.
+Ya en el tablero: `Tab`/`Shift+Tab` cambia de vista, `↑`/`↓` (o `j`/`k`) navega la lista en SIP Trace, `g`/`Home` va al principio, `G`/`End` vuelve a seguir el tráfico en vivo, `f` cicla el filtro por extensión, `s` inicia/detiene una captura para diagnóstico, **`c` abre la configuración**, `h` o `?` muestra la ayuda con todos los atajos, `q` o `Ctrl+C` sale.
 
 ### SIP Trace
 

@@ -15,6 +15,7 @@ sip_ports = [5060, 5061]
 enabled = true
 
 [ui]
+# Al cargar se acotan: tick_rate_ms a 50 como mínimo, los refresh_* a 1..3600.
 tick_rate_ms = 250
 refresh_channels_secs = 2
 refresh_peers_secs = 5
