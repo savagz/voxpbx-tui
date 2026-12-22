@@ -1,6 +1,6 @@
 [package]
 name = "voxpbx-tui"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 # Lo exige sysinfo 0.40. Debe coincidir con RUST_MSRV en ci.yml.
 rust-version = "1.95"
